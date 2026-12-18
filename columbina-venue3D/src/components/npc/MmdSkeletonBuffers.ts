@@ -1,0 +1,158 @@
+// @ts-expect-error the installed WebGPU entry point has no declarations.
+import * as THREE from 'three/webgpu';
+
+type Palette = {
+    matrices: Float32Array;
+    revision: number;
+    uploaded: number;
+    buffer?: object;
+};
+type Binding = {
+    isUniformBuffer?: boolean;
+    isNodeUniformBuffer?: boolean;
+    nodeUniform?: { bufferType: string };
+    buffer: Float32Array;
+    byteLength: number;
+    updateRanges: unknown[];
+    clearUpdateRanges?(): void;
+};
+type Group = { bindings: Binding[] };
+type LinkedBinding = { palette: Palette; group: Group; layout: object };
+
+const registries = new WeakMap<THREE.WebGPURenderer, {
+    meshes: WeakMap<THREE.SkinnedMesh, Palette>;
+    size: number;
+    restore(): void;
+}>();
+
+function install(gl: THREE.WebGPURenderer) {
+    // Three r182 allocates and uploads one bone uniform buffer per material binding.
+    const backend = gl.backend;
+    const utils = backend?.bindingUtils;
+    // 私有 bindingUtils 只对照过 r182。后端、设备或入口不符合即沿用 Three 默认路径。
+    if (THREE.REVISION !== '182' || !gl.isWebGPURenderer || !backend?.isWebGPUBackend ||
+        typeof gl.getRenderObjectFunction !== 'function' || typeof gl.setRenderObjectFunction !== 'function' ||
+        typeof gl.renderObject !== 'function' || typeof backend.get !== 'function' ||
+        typeof backend.device?.queue?.writeBuffer !== 'function' || typeof utils?.createBindGroup !== 'function' ||
+        typeof utils.updateBinding !== 'function' || !Object.isExtensible(utils) || Object.isFrozen(gl)) return null;
+    const device = backend.device;
+
+    const meshes = new WeakMap<THREE.SkinnedMesh, Palette>();
+    const links = new WeakMap<Binding, LinkedBinding>();
+    const previousDraw = gl.getRenderObjectFunction();
+    const renderObject = previousDraw ?? gl.renderObject;
+    const previousCreate = utils.createBindGroup;
+    const previousUpload = utils.updateBinding;
+    let active: Palette | undefined;
+
+    function draw(this: THREE.WebGPURenderer, object: THREE.Object3D, ...args: any[]) {
+        const previous = active;
+        active = meshes.get(object as THREE.SkinnedMesh);
+        try { return renderObject.call(this, object, ...args); }
+        finally { active = previous; }
+    }
+
+    function create(this: typeof utils, group: Group, layout: object) {
+        const palette = active;
+        if (!palette || !Array.isArray(group.bindings) || backend.device !== device || gl.backend !== backend) {
+            return previousCreate.call(this, group, layout);
+        }
+
+        // Buffer identity leaves unrelated mat4 uniforms and other objects on Three's default path.
+        const newBindings: Binding[] = [];
+        for (const binding of group.bindings) {
+            if (!binding.isUniformBuffer || !binding.isNodeUniformBuffer || binding.nodeUniform?.bufferType !== 'mat4' ||
+                binding.buffer !== palette.matrices || binding.byteLength !== palette.matrices.byteLength ||
+                binding.updateRanges?.length !== 0) continue;
+            const raw = backend.get(binding);
+            if (raw.buffer !== undefined) continue;
+            if (palette.buffer) {
+                raw.buffer = palette.buffer;
+                links.set(binding, { palette, group, layout });
+            } else {
+                newBindings.push(binding);
+            }
+        }
+        const result = previousCreate.call(this, group, layout);
+        for (const binding of newBindings) {
+            const raw = backend.get(binding);
+            if (!raw.buffer) continue;
+            if (palette.buffer === undefined) palette.buffer = raw.buffer;
+            if (raw.buffer === palette.buffer) links.set(binding, { palette, group, layout });
+        }
+        return result;
+    }
+
+    function upload(this: typeof utils, binding: Binding) {
+        const link = links.get(binding);
+        if (!link) return previousUpload.call(this, binding);
+        const { palette, group, layout } = link;
+        if (backend.device !== device || gl.backend !== backend || backend.get(binding).buffer !== palette.buffer) {
+            links.delete(binding);
+            return previousUpload.call(this, binding);
+        }
+        if (binding.buffer !== palette.matrices || binding.updateRanges?.length !== 0) {
+            // Rebind privately before an unrelated array or partial update can touch the shared data.
+            links.delete(binding);
+            const raw = backend.get(binding);
+            delete raw.buffer;
+            const cached = backend.get(group);
+            delete cached.groups;
+            delete cached.versions;
+            cached.group = previousCreate.call(this, group, layout);
+            backend.device.queue.writeBuffer(raw.buffer, 0, binding.buffer, 0);
+            binding.clearUpdateRanges?.();
+            return;
+        }
+        if (palette.uploaded === palette.revision) return;
+        previousUpload.call(this, binding);
+        palette.uploaded = palette.revision;
+    }
+
+    function restore() {
+        if (gl.getRenderObjectFunction() === draw) gl.setRenderObjectFunction(previousDraw);
+        if (utils.createBindGroup === create) utils.createBindGroup = previousCreate;
+        if (utils.updateBinding === upload) utils.updateBinding = previousUpload;
+    }
+    try {
+        utils.createBindGroup = create;
+        utils.updateBinding = upload;
+        gl.setRenderObjectFunction(draw);
+    } catch {
+        restore();
+        return null;
+    }
+    return { meshes, size: 0, restore };
+}
+
+export function attachMmdSkeletonBuffers(gl: THREE.WebGPURenderer, mesh: THREE.SkinnedMesh): () => void {
+    const skeleton = mesh.skeleton;
+    const matrices = skeleton?.boneMatrices;
+    if (!(matrices instanceof Float32Array) || !matrices.length || matrices.length !== 16 * skeleton.bones.length ||
+        typeof skeleton.update !== 'function' || !Object.isExtensible(skeleton)) return () => {};
+    let registry = registries.get(gl);
+    if (registry?.meshes.has(mesh)) return () => {};
+    if (!registry) {
+        const next = install(gl);
+        if (!next) return () => {};
+        registries.set(gl, next);
+        registry = next;
+    }
+    const owner = registry;
+    const previousUpdate = skeleton.update;
+    const palette: Palette = { matrices, revision: 0, uploaded: -1 };
+    function update(this: THREE.Skeleton) {
+        previousUpdate.call(this);
+        palette.revision++;
+    }
+    skeleton.update = update;
+    owner.meshes.set(mesh, palette);
+    owner.size++;
+    return () => {
+        if (owner.meshes.get(mesh) !== palette) return;
+        if (skeleton.update === update) skeleton.update = previousUpdate;
+        if (!owner.meshes.delete(mesh) || --owner.size > 0) return;
+        owner.restore();
+        registries.delete(gl);
+    };
+}

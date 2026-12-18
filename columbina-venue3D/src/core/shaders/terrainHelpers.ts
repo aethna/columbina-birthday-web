@@ -78,16 +78,17 @@ const NORMAL_EPS = QNUM('neps', 0.625)!;
 /**
  * Returns function that calculates terrain normal
  * @param getTerrainHeight - Function returned from getTerrainHeight
+ * The returned function can reuse a height already sampled at the center.
  */
 export function getTerrainNormal(getTerrainHeight: any) {
-  return Fn(([xz]: [any]) => {
+  return Fn(([xz, centerHeight]: [any, any?]) => {
     const baseEpsilon = float(0.1);
     const minDist = max(abs(xz.x), abs(xz.y));
     const epsilon = NORMAL_EPS > 0
       ? float(NORMAL_EPS)
       : max(baseEpsilon, minDist.mul(0.01));
 
-    const h = getTerrainHeight(xz);
+    const h = centerHeight ?? getTerrainHeight(xz);
     const hx = getTerrainHeight(xz.add(vec2(epsilon, float(0.0))));
     const hz = getTerrainHeight(xz.add(vec2(float(0.0), epsilon)));
 

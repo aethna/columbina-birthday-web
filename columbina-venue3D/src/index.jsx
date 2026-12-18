@@ -1,6 +1,6 @@
 import './style.css'
 import { createRoot } from 'react-dom/client'
-import App from './app/App'
+import { Launch } from './app/Launch'
 import { StrictMode } from 'react'
 
-createRoot(document.querySelector('#root')).render(<StrictMode><App /></StrictMode>)
+createRoot(document.querySelector('#root')).render(<StrictMode><Launch /></StrictMode>)

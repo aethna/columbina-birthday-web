@@ -25,10 +25,15 @@
  */
 
 import { baseHeightCPU } from './baseHeightCPU';
-import { periodicWaves, tdiff, WILD_WAVES_L, WILD_WAVES_M } from './worldWrap';
+import { rangeAt } from './world/ranges';
+import { RAIL_ON } from './world/railway';
+import { siteGround } from './world/moonSites';
+import { coastClearance, coastalHeight } from './world/coasts';
+import { BASE_EDGE_M, periodicWaves, tdiff, tdiffZ, wrapZ, WILD_WAVES_L, WILD_WAVES_M, WORLD_DEPTH, WORLD_NORTH, WORLD_SIZE, WORLD_SOUTH } from './worldWrap';
 /* ⚠️ 读的是**活的**地形 uniform（不是 `baseHeightCPU.ts` 里那个常量默认值）。
    理由见 `worldHeightCPU` 的注释：运行时振幅是 `VENUE.terrainAmp = 0.55`，不是 1.5。 */
 import { uTerrainAmp, uTerrainFreq, uTerrainSeed } from './shaders/uniforms';
+import { QNUM } from './utils/query';
 
 /** 环形山：一个坑 = 抛物面碗 + 坑缘高斯脊 + 外侧溅射毯 */
 export interface CraterDef {
@@ -85,6 +90,13 @@ export interface RegionDef {
  *  GPU 侧 `basinNode`/`seabedCausticNode`、`SeaWater.tsx`、
  *  `Terrain.tsx` 的焦散与深水染色、`MiniMap` 的「浅海」标签。 */
 export type RegionId = 'venue' | 'moon';
+
+/** 把区域中心投到离观察点最近的世界副本。可复用 mesh.position，不改 y。 */
+export function nearestRegionCenter(x: number, z: number, cx: number, cz: number, out = { x: 0, z: 0 }) {
+    out.x = cx + WORLD_SIZE * Math.round((x - cx) / WORLD_SIZE);
+    out.z = cz + WORLD_DEPTH * Math.round((z - cz) / WORLD_DEPTH);
+    return out;
+}
 
 /* ===== 布局（用户说「接在现有场景旁边」）=====
  *
@@ -271,7 +283,7 @@ export const RIM_SCALE: number = (() => {
  *      动高度船就浮/陷。这里只画颜色与植被。
  *
  *   权重定义：`p = |xz − CRATERS[0].xz| / CRATERS[0].r`（**环面距离**，与
- *   `regionWeight` 同口径，否则伪大世界的 ±768 m 复制体会算错）。
+ *   `regionWeight` 同口径，否则伪大世界的复制体会算错）。
  *   `p ≤ CF_IN` 满权重（坑底），`p ≥ CF_OUT` 归零（坑缘脊顶）。
  *   船半径 13 m / 坑半径 24 m ⇒ 翼尖在 p≈0.54，仍在碗内。
  *
@@ -397,7 +409,7 @@ export const CRATER_FLOOR_ON: boolean = (() => {
  */
 export function craterFloorWeight(x: number, z: number, c: CraterDef = CRATERS[0]): number {
     if (!CRATER_FLOOR_ON) return 0;
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     const p = Math.sqrt(dx * dx + dz * dz) / c.r;
     return 1 - smoothstep01(CF_IN, CF_OUT, p);
 }
@@ -414,7 +426,7 @@ export function craterFloorWeight(x: number, z: number, c: CraterDef = CRATERS[0
 export function craterWallWeight(x: number, z: number, c: CraterDef = CRATERS[0]): number {
     if (!CRATER_WALL_ON) return craterFloorWeight(x, z, c);
     if (!CRATER_FLOOR_ON) return 0;
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     const p = Math.sqrt(dx * dx + dz * dz) / c.r;
     return 1 - smoothstep01(CF_WALL_OUT, CF_WALL_EDGE, p);
 }
@@ -437,8 +449,9 @@ export function craterWallWeight(x: number, z: number, c: CraterDef = CRATERS[0]
  */
 export const CRATER_ROCK_CLEAR_P = urlNum('craterrockr', 1.45);
 export function craterRockClear(x: number, z: number, c: CraterDef = CRATERS[0]): boolean {
+    if (LAKE_ON && isPondZone(x, z, POND_CLEARANCE)) return true;
     if (!CRATER_FLOOR_ON) return false;
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     return Math.sqrt(dx * dx + dz * dz) < CRATER_ROCK_CLEAR_P * c.r;
 }
 
@@ -500,7 +513,7 @@ export const SHIP_FLOWER_R_MAX = CF_IN * CRATERS[0].r - 1.0;
  */
 export function shipGrassZoneCPU(x: number, z: number): number {
     const c = CRATERS[0];
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     const cs = Math.cos(-SHIP_GRASS_YAW), sn = Math.sin(-SHIP_GRASS_YAW);
     const lx = dx * cs - dz * sn;
     const lz = dx * sn + dz * cs;
@@ -520,10 +533,12 @@ export function shipGrassZoneCPU(x: number, z: number): number {
  */
 export const SHIP_FLOWER_KEEP_A = 4.2;
 export const SHIP_FLOWER_KEEP_B = 11.8;
+/** 原 25.5m 的花盘候选边界固定不随湖岸重摇，最终落点仍受 craterFloorWeight 限制。 */
+export const CRATER_FLOWER_SEED_R = 25.5;
 /** 机身/龙骨投影（`true` = 这里不许种花，会插进船肚子）。 */
 export function shipHullKeepOut(x: number, z: number): boolean {
     const c = CRATERS[0];
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     const cs = Math.cos(-SHIP_GRASS_YAW), sn = Math.sin(-SHIP_GRASS_YAW);
     const lx = dx * cs - dz * sn;
     const lz = dx * sn + dz * cs;
@@ -531,38 +546,58 @@ export function shipHullKeepOut(x: number, z: number): boolean {
     return q < 1.0;
 }
 
-/* ── 坑外水环常量（task-19 导出 → task-24 搬到坑外，task-25/26 消费）────────
- * 用户 m02547 澄清：「**水环不在坑里。水环在地面上。整个坑只有蓝色喇叭花和飞船。**」
- * 用户 m02549 选定位置：**坑缘外紧贴一圈，内径 r ≈ 25.5、外径 r ≈ 33**（宽 7.5 m）。
- *
- * 一份真值在这里，render（水体网格 task-25）与 questui（涉水判定 task-26）都读这几个数，
- * 别在别的文件里再写一遍 25.5 / 33 / 0.32。
- *
- *   · 坑内 `r ≤ 24`：花岛（r ≤ 15 平台）+ 坑壁斜坡，**不铺任何水面**；
- *   · 环槽 `r 25.5 ~ 33`：地面被挖低 `POND_TRENCH_D`（0.32 m），水面水平盖住；
- *   · `POND_DEPTH_MAX`（0.42 m）= 涉水时脚没进膝盖的高度（哥伦比娅身高 1.379 m）。
- *
- * 地形侧实现见本文件 `pondRingShape()`（CPU）与 `shaders/worldHeight.ts: pondRingNode()`（GPU），
- * 两边必须同参同式，否则道具会浮在槽里或陷进去。
- */
-export const POND_R_IN = 25.5;
-export const POND_R_OUT = 33.0;
-export const POND_DEPTH_MAX = 0.42;
+/* 月湖共用尺寸（米）。不扩大 moon.r：月面噪声、飞船高度与任务区域仍按原来的坑。
+ * r29 四个互动点留在原浅水环，20° 方向（lamp）留一条直达外岸的浅滩。
+ * ?lake=0 回到原水环；?craterwater=0 只关水与互动，留地形用于同机位 A/B。 */
+export const LAKE_ON = QNUM('lake', 1)! > 0;
+// 岸线从坑缘外退到 28 m：24~28 m 保留成连续干地唇边，r29 任务点仍在浅水。
+// 水槽与深水外圈保持现有范围，避免改变已验收的游泳区域。
+export const POND_R_IN = LAKE_ON ? 28 : 25.5;
+export const POND_R_OUT = LAKE_ON ? 60 : 33;
+export const POND_DEPTH_MAX = LAKE_ON ? 2.5 : 0.42;
+export const POND_CLEARANCE = 2;
+export const POND_SHALLOW_R = 33;
+export const POND_DEEP_IN = 41;
+export const POND_DEEP_OUT = 49;
+export const POND_BEACH_R = 57;
+const FORD_ANGLE = 20 * Math.PI / 180;
+export const FORD_X = Math.sin(FORD_ANGLE), FORD_Z = Math.cos(FORD_ANGLE);
+export const FORD_HALF_WIDTH = 2.5;
+export const FORD_FADE = 6;
+
+export function isPondZone(x: number, z: number, margin = 0): boolean {
+    const c = CRATERS[0];
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
+    const d2 = dx * dx + dz * dz;
+    return d2 >= Math.max(0, POND_R_IN - margin) ** 2 && d2 <= (POND_R_OUT + margin) ** 2;
+}
+
+/** 0=浅滩，1=深水。沿浅滩法线用米而非角度衰减，避免靠岛处的通路变窄。 */
+export function lakeDeepWeight(dx: number, dz: number, r: number): number {
+    if (!LAKE_ON || r <= POND_SHALLOW_R || r >= POND_BEACH_R) return 0;
+    const across = Math.abs(dx * FORD_Z - dz * FORD_X);
+    const ford = dx * FORD_X + dz * FORD_Z > 0
+        ? smoothstep01(FORD_HALF_WIDTH, FORD_HALF_WIDTH + FORD_FADE, across) : 1;
+    return ford * smoothstep01(POND_SHALLOW_R, POND_DEEP_IN, r)
+        * (1 - smoothstep01(POND_DEEP_OUT, POND_BEACH_R, r));
+}
 
 /** 环槽深度（米）：槽底比周围平地低这么多，水面取平地 − 0.02 ⇒ 水深 ≈ 0.30 m。 */
 export const POND_TRENCH_D = 0.32;
+export const POND_DEEP_EXTRA = POND_DEPTH_MAX - (POND_TRENCH_D - 0.02);
 
 /** 环槽内外缘的平滑收边宽度（米，沿半径方向半带宽）：不做垂直槽壁。 */
 export const POND_EDGE_SOFT_M = 0.7;
 
-/** 拍平起点（米）：坑缘脊在 r 24~25，从 25 起才开始压平，别把脊削掉。 */
-export const POND_FLAT_IN_M = 25.0;
-/** 25 → 26.6 m 的 smoothstep 过渡（任务卡要求 0.8~1.5 m，这里 1.6 更软一点）。 */
-export const POND_FLAT_RAMP_M = 1.6;
-/** 平地的外边界（米）：34 之外开始淡出回原始月面。 */
-export const POND_FLAT_OUT_M = 34.0;
-/** 34 → 36 m 淡出，保证 r > 36 的地面与改动前**逐位相同**。 */
-export const POND_FLAT_FADE_M = 2.0;
+/** 深湖模式的干坑缘剖面参数。r24 由原坑坡平滑接入平地，r28 回到水平水岸标高。
+ * 只抬升内岸干地，外圈环槽仍在原有地面下，r29 任务浅水和外侧深水不挪位。 */
+export const POND_DRY_LIP_HEIGHT = 0.16;
+
+/** 增加内岸唇边：未整形的 r25 最低约 -0.55 m，比水平面低；不处理会在水边断崖。 */
+export const POND_FLAT_IN_M = LAKE_ON ? CRATERS[0].r : 25;
+export const POND_FLAT_RAMP_M = LAKE_ON ? POND_R_IN - 0.8 - POND_FLAT_IN_M : 1.6;
+export const POND_FLAT_OUT_M = POND_R_OUT + 1;
+export const POND_FLAT_FADE_M = LAKE_ON ? 7 : 2;
 
 /** 平地基准高度（世界米）：`computePondFlatY()` 在**文件末尾**求值。
  *  ⚠️ 声明放这里、求值放末尾 —— 它要调用 `worldHeightCPU`，而后者依赖后文才初始化的绑定
@@ -574,23 +609,22 @@ export function pondFlatYDecl(): number {
 /** 预计算「未做水环整形」的地面高度时置 true，避免 `pondRingShape` 递归读 `POND_FLAT_Y`。 */
 let _pondLevelProbe = false;
 
-/**
- * 水环整形（CPU 真值）：把 r 25 ~ 34 这一段月面**拍平**到 `POND_FLAT_Y`，
- * 再在 r 25.5 ~ 33 挖一圈深 `POND_TRENCH_D` 的环槽；r > 36 逐位不变。
- *
- * GPU 孪生：`shaders/worldHeight.ts: pondRingNode()`（同参同式，改这里必须同步改那边）。
- */
+/** GPU 孪生：shaders/worldHeight.ts:pondRingNode；先整平，再挖浅槽与深水。 */
 export function pondRingShape(x: number, z: number, h: number): number {
     const c = CRATERS[0];
-    const dx = tdiff(x, c.x), dz = tdiff(z, c.z);
+    const dx = tdiff(x, c.x), dz = tdiffZ(z, c.z);
     const r = Math.sqrt(dx * dx + dz * dz);
     if (r < POND_FLAT_IN_M - 0.2 || r > POND_FLAT_OUT_M + POND_FLAT_FADE_M + 0.2) return h;
-    const wF = smoothstep01(POND_FLAT_IN_M, POND_FLAT_IN_M + POND_FLAT_RAMP_M, r)
-        * (1 - smoothstep01(POND_FLAT_OUT_M, POND_FLAT_OUT_M + POND_FLAT_FADE_M, r));
-    let out = h + (POND_FLAT_Y - h) * wF;
-    const sIn = smoothstep01(POND_R_IN - POND_EDGE_SOFT_M, POND_R_IN + POND_EDGE_SOFT_M, r);
-    const sOut = 1 - smoothstep01(POND_R_OUT - POND_EDGE_SOFT_M, POND_R_OUT + POND_EDGE_SOFT_M, r);
-    out -= POND_TRENCH_D * sIn * sOut;
+    const crest = POND_FLAT_IN_M + POND_FLAT_RAMP_M;
+    const t = smoothstep01(POND_FLAT_IN_M, crest, r);
+    // 两端保持水平，摊开中段斜率，低洼一侧也能走上岸；最后 0.8m 缓降到水边。
+    const rise = LAKE_ON ? t + (t - smoothstep01(0, 1, t)) * 0.5 : t;
+    const wF = rise * (1 - smoothstep01(POND_FLAT_OUT_M, POND_FLAT_OUT_M + POND_FLAT_FADE_M, r));
+    const lip = LAKE_ON ? POND_DRY_LIP_HEIGHT * (1 - smoothstep01(crest, POND_R_IN, r)) : 0;
+    let out = h + (POND_FLAT_Y + lip - h) * wF;
+    const sIn = smoothstep01(LAKE_ON ? POND_R_IN : POND_R_IN - POND_EDGE_SOFT_M, POND_R_IN + POND_EDGE_SOFT_M, r);
+    const sOut = 1 - smoothstep01(POND_R_OUT - POND_EDGE_SOFT_M, LAKE_ON ? POND_R_OUT : POND_R_OUT + POND_EDGE_SOFT_M, r);
+    out -= POND_TRENCH_D * sIn * sOut + POND_DEEP_EXTRA * lakeDeepWeight(dx, dz, r);
     return out;
 }
 
@@ -641,7 +675,7 @@ export function smoothstep01(e0: number, e1: number, x: number): number {
  *   GPU 孪生见 `core/shaders/worldHeight.ts` 的 `regionWeightNode`（同样走 `tdiffNode`）。
  */
 export function regionWeight(def: RegionDef, x: number, z: number): number {
-    const dx = tdiff(x, def.cx), dz = tdiff(z, def.cz);
+    const dx = tdiff(x, def.cx), dz = tdiffZ(z, def.cz);
     const d = Math.sqrt(dx * dx + dz * dz);
     return 1 - smoothstep01(def.r - def.feather, def.r, d);
 }
@@ -664,10 +698,13 @@ export function regionMask(x: number, z: number): number {
     return w.moon;
 }
 
+/** 月球权重的中线在 r32，处于新旧两版都完全拍平的浅滩。 */
+export const MOON_CORE_WEIGHT = 0.5;
+
 export function dominantRegion(x: number, z: number): RegionId {
-    const w = regionWeights(x, z);
-    if (w.moon > 0.5) return 'moon';
-    return 'venue';
+    // 仅扩大地图上的地名范围；不把天空、植被和地面配色的月壤权重推到外岸。
+    const moon = regionWeight(REGION_BY_ID.moon, x, z);
+    return moon > MOON_CORE_WEIGHT || (LAKE_ON && isPondZone(x, z)) ? 'moon' : 'venue';
 }
 
 /* ===== 无主地带（森林）的大尺度丘陵 =====
@@ -712,8 +749,8 @@ export function wildWeight(x: number, z: number): number {
     const v = REGION_BY_ID.venue, m = REGION_BY_ID.moon;
     // ⚠️ 必须走环面距离（worldWrap.tdiff）：x = 768 那一份地图上会场/月球才是同一个地方；
     //    不然接缝两侧的植被门槛对不上（GPU 孪生见 worldHeight.regionDistNode，同式）。
-    const dv = Math.hypot(tdiff(x, v.cx), tdiff(z, v.cz));
-    const dm = Math.hypot(tdiff(x, m.cx), tdiff(z, m.cz));
+    const dv = Math.hypot(tdiff(x, v.cx), tdiffZ(z, v.cz));
+    const dm = Math.hypot(tdiff(x, m.cx), tdiffZ(z, m.cz));
     const gv = smoothstep01(v.r + WILD_BLEND_OUT, v.r + WILD_BLEND_IN, dv);
     const gm = smoothstep01(m.r + WILD_BLEND_OUT, m.r + WILD_BLEND_IN, dm);
     return gv * gm;
@@ -735,17 +772,18 @@ export function wildWeight(x: number, z: number): number {
  * ⚠️ `w < 0.02` 在 `collectChunk` 里会被直接剔掉，所以**实际林缘就是 `62+8 = 70 m`**。 */
 export const FOREST_BLEND_OUT = 8;
 export const FOREST_BLEND_IN = 22;
+export const MOON_FOREST_R = Math.max(REGION_BY_ID.moon.r, POND_R_OUT + POND_CLEARANCE - FOREST_BLEND_OUT);
 
 /** 无主地带的**植被**权重（0 = 场地内，1 = 可以长树）。只用于散置，不参与高度。 */
 export function forestWeight(x: number, z: number): number {
     const v = REGION_BY_ID.venue, m = REGION_BY_ID.moon;
     // ⚠️ 必须走环面距离（worldWrap.tdiff）：x = 768 那一份地图上会场/月球才是同一个地方；
     //    不然接缝两侧的植被门槛对不上（GPU 孪生见 worldHeight.regionDistNode，同式）。
-    const dv = Math.hypot(tdiff(x, v.cx), tdiff(z, v.cz));
-    const dm = Math.hypot(tdiff(x, m.cx), tdiff(z, m.cz));
+    const dv = Math.hypot(tdiff(x, v.cx), tdiffZ(z, v.cz));
+    const dm = Math.hypot(tdiff(x, m.cx), tdiffZ(z, m.cz));
     const gv = smoothstep01(v.r + FOREST_BLEND_OUT, v.r + FOREST_BLEND_IN, dv);
-    const gm = smoothstep01(m.r + FOREST_BLEND_OUT, m.r + FOREST_BLEND_IN, dm);
-    return gv * gm;
+    const gm = smoothstep01(MOON_FOREST_R + FOREST_BLEND_OUT, MOON_FOREST_R + FOREST_BLEND_IN, dm);
+    return gv * gm * coastClearance(x,z);
 }
 
 /**
@@ -755,7 +793,7 @@ export function forestWeight(x: number, z: number): number {
  *
  * ★ 2026-10-11（用户 m01512「伪大世界」）：从 `fractalNoise3` 换成
  *   `worldWrap.periodicWaves` 的**整数波数平面波叠加** —— 它是**严格以
- *   `WORLD_SIZE = 768 m` 为周期**的。原来那份 Perlin 在 `x = W` 处与 `x = 0` 处
+ *   `WORLD_SIZE × WORLD_DEPTH` 为周期**的。原来那份 Perlin 在 `x = W` 处与 `x = 0` 处
  *   毫不相关，地图接缝会是一道悬崖（详见 `worldWrap.ts` 文件头的推导）。
  *
  * ⚠️ 波表 `WILD_WAVES_L / WILD_WAVES_M` 里的幅值**已经把 `WILD_AMP 12` /
@@ -984,21 +1022,26 @@ export function microRelief(x: number, z: number): number {
  * @returns 世界坐标 (x,z) 处的地面高度（米），基准 0
  */
 export function worldHeightCPU(x: number, z: number): number {
+    // 基本域保留原点及整个主坑；非周期 FBM 只在四边 16 m 内渐退，不让取模造出台阶。
+    x = tdiff(x, 0);
+    z = wrapZ(z);
     const w = regionWeights(x, z);
-
+    const moon = REGION_BY_ID.moon;
+    const edge = Math.min(WORLD_SIZE * .5 - Math.abs(x), z - WORLD_NORTH, WORLD_SOUTH - z);
     // 基础 FBM（会场 + 一切无主地带；月球区被 `(1 - wMoon)` 抹平）
-    let h = baseHeightCPU(x, z, uTerrainAmp.value, uTerrainFreq.value, uTerrainSeed.value) * (1 - w.moon);
+    let h = w.moon === 1 ? 0 : baseHeightCPU(x, z, uTerrainAmp.value, uTerrainFreq.value,
+        uTerrainSeed.value) * (1 - w.moon) * smoothstep01(0, BASE_EDGE_M, edge);
     // 无主地带的大尺度丘陵（从两个区域边缘往外 220 m 渐入）
     h += wildShapeCPU(x, z) * wildWeight(x, z);
+    h += rangeAt(x,z)*.25;
     // 环形山（只随月球权重出现）
-    if (w.moon > 0.001) h += craterField(x, z) * w.moon;
-    // 微起伏：按月球保留下来的幅度
-    h += microRelief(x, z) * REGION_BY_ID.moon.micro * w.moon;
-    /* 坑外水环（task-24）：r 25 ~ 34 拍平 + r 25.5 ~ 33 挖 0.32 m 环槽。
-       `?craterflat=0` 时整块跳过（回旧地形）；r > 36 逐位不变。
-       GPU 孪生：`shaders/worldHeight.ts: pondRingNode()`。 */
+    if (w.moon > 0) {
+        h += craterField(x, z) * w.moon;
+        h += microRelief(x, z) * moon.micro * w.moon;
+    }
+    // ?craterflat=0 跳过整形，GPU 孪生 shaders/worldHeight.ts:pondRingNode。
     if (!_pondLevelProbe && CRATER_FLAT_ON) h = pondRingShape(x, z, h);
-    return h;
+    return coastalHeight(x,z,RAIL_ON?siteGround(x,z,h):h);
 }
 
 /* ===== 道具散布（CPU，供 RegionProps 用）=====

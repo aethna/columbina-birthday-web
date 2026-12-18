@@ -30,6 +30,7 @@
  *   ?flowerseed=<n>  换种子（换一片完全不同的丛布点，但同样可复现）
  *   ?fcluster=<n>    丛数，夹在 10~14
  *   ?flowerdebug=1   打印丛数 / 朵数 / 被避让区丢掉的朵数
+ *   ?meadow=0        月坑切回本文件原有的蓝喇叭花与原土壤；默认用白枝Siraeda的月夜花海
  *   ★ task-17 坑内花盘：`?craterflora=0` 关掉坑内那一片；`?craterfcluster=<n>` 丛数（6~48）
  *   ★ round6-t2 坑内对色：`?crtint=r,g,b` 花瓣基色乘子（线性）；
  *      `?cremiss=r,g,b` 自发光颜色；`?emissk=<n>` 自发光强度；
@@ -55,10 +56,14 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-import { worldHeightCPU, CRATERS, craterFloorWeight, POND_R_IN, shipHullKeepOut, CRATER_LEVEL } from '../../core/worldRegions';
+import { worldHeightCPU, CRATERS, craterFloorWeight, CRATER_FLOWER_SEED_R, shipHullKeepOut, CRATER_LEVEL } from '../../core/worldRegions';
 import { keepOutFactor } from '../../core/world/keepOut';
-import { outsideVis } from '../../core/world/visRadius';
+import { outsideVis, R_VIS } from '../../core/world/visRadius';
 import { QNUM, QVEC } from '../../core/utils/query';
+import { qualityProfile } from '../../core/quality';
+import { useLocalAsset, useRegion } from '../world/stream';
+import { MEADOW_ON, MEADOW_PLANTS } from './meadow';
+import { buildField, meadowAsset, updateField } from './meadowField';
 
 /* ══════════════════════════════════════════════════════════════════════════
  * 0. URL 开关与常量
@@ -213,8 +218,8 @@ const CF_CLUSTER_R = 2.60;
 const CF_SCALE_K = 1.45;
 /** 坑底权重门槛：> 0.90 才放（= 离坑口还有一段，花不爬到斜坡上）。 */
 const CF_FLOOR_MIN = 0.90;
-/** 坑内花区外半径（米）= 水体常量 `POND_R_IN`：花不外溢到水面里（task-20 的环带）。 */
-const CF_R_OUT = POND_R_IN;
+/** 旧版喇叭花仍用原花盘候选半径，避免挪动水岸时整片随机重排。 */
+const CF_R_OUT = CRATER_FLOWER_SEED_R;
 
 /* ══════════════════════════════════════════════════════════════════════════
  * 1. 小工具
@@ -485,7 +490,7 @@ function rollOneCrater(cx: number, cz: number, rnd: () => number): FlowerSpot | 
 }
 
 function planCraterAll(): { spots: FlowerSpot[]; clusters: ClusterPlan[]; dropped: number } {
-    if (!CRATER_FLORA_ON) return { spots: [], clusters: [], dropped: 0 };
+    if (!CRATER_FLORA_ON || MEADOW_ON) return { spots: [], clusters: [], dropped: 0 };
 
     /* 种子错开：同一颗种子派生会场与坑内两套布点，但**从不同位置开始**，
        否则两片的第一个丛心会落在同一个随机数上（观感上没人看得出，但没必要）。 */
@@ -767,6 +772,24 @@ function toGroups(
     return [{ cx: sx / n, cz: sz / n, spots }];
 }
 
+async function loadMeadow() {
+    return buildField(await meadowAsset(), qualityProfile.tier, SEED);
+}
+
+function Meadow() {
+    const field = useLocalAsset(loadMeadow);
+    useFrame(({camera}) => {
+        if (field) updateField(field, camera.position.x, camera.position.z, R_VIS);
+    });
+    return field ? <primitive object={field} /> : null;
+}
+
+function MoonFlowers() {
+    const c = CRATERS[0];
+    const active = useRegion(c.x, c.z, c.r + R_VIS + 12);
+    return active ? <Meadow /> : null;
+}
+
 export function FlowerClusters({ visible = true }: { visible?: boolean }) {
     const [asm, setAsm] = useState<Assembly | null>(null);
     const camera = useThree((s) => s.camera);
@@ -898,12 +921,15 @@ export function FlowerClusters({ visible = true }: { visible?: boolean }) {
         };
     }, []);
 
-    if (!FLOWER_ON || !asm) return null;
+    if (!FLOWER_ON) return null;
 
     /* `visible={false}` 时**只关 group**，不卸载 InstancedMesh ——
        卸载会重新走一遍「规划 + 下载 + 装配」，而不可见的子树本来就不发 draw call。
        （同 `DeskProps.tsx:539` 对信箱的处理。） */
-    return <primitive object={asm.root} visible={visible} />;
+    return <>
+        {asm && <primitive object={asm.root} visible={visible} />}
+        {MEADOW_PLANTS && visible && <MoonFlowers />}
+    </>;
 }
 
 /* 探针：给无头截图脚本读「到底摆了几丛几朵」。 */

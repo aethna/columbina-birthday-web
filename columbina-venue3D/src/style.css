@@ -25,4 +25,24 @@ body,
     width: 100vw;
     height: 100dvh;
     overflow: hidden;
+  }
+
+body { margin: 0; }
+.arrival {
+    position: fixed; inset: 0; overflow: auto; display: grid; place-items: center;
+    background: radial-gradient(ellipse at 50% 8%, #263449 0, #121728 47%, #090b16 95%);
+    color: #fff2dd; text-align: center; font: 15px/1.7 system-ui, sans-serif;
 }
+.arrival section { width: min(90vw, 470px); padding: 24px 0; }
+.arrival .moon-seal { font: 58px/1.1 Georgia,serif; color: #edd2a6; transform: rotate(-28deg); }
+.arrival h1 { margin: .4em 0; font: 500 clamp(24px,5.2vw,36px)/1.5 'Songti SC', SimSun, serif; letter-spacing: .16em; }
+.arrival p { color: #b7bfd5; }
+.arrival .entry-options { display: flex; justify-content: center; gap: 24px; margin: 28px 0; }
+.arrival label { display: grid; gap: 7px; color: #cfbfad; text-align: left; font-size: 13px; }
+.arrival select, .arrival button { font: inherit; border: 1px solid #d6bb8659; background: #171f33; color: #f0dfc8; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+.arrival button.enter { padding: 11px 32px; background: #edd7b2; color: #292335; letter-spacing: 2px; }
+.arrival button:hover { filter: brightness(1.1); }
+.arrival .entry-keys { font-size: 13px; margin: 22px 0 8px; }
+.arrival button.no-gpu { display: block; margin: 8px auto; background: transparent; color:#bec5d9; font-size:13px; border:0; text-decoration:underline; }
+.arrival img { width: 100%; max-height: 64vh; object-fit: contain; border-radius: 8px; }
+@media (max-height: 480px) { .arrival .moon-seal { display: none; } .arrival .entry-options { margin: 8px 0; } .arrival p { margin: 4px 0; } }

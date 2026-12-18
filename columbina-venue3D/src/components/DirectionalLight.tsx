@@ -146,12 +146,12 @@ export function DirectionalLight() {
         const amb = ambientRef.current
         if (amb) {
             amb.color.copy(s.ambientColor).lerp(VACUUM_COLOR, vac)
-            /* 白天会场那盏补光夜里本来就是 0；月球区夜里给一点极弱的地照底光，
+            /* 会场夜间补光不带入月球区；月球区夜里给一点极弱的地照底光，
                否则背光面纯黑会让人以为贴图丢了（真实月面的阴影里确实有微弱地照）。
                ★ 另外：**月球区白天要按 `MOON_AMB_CUT` 掐掉天空补光**（理由见文件上方的
                `MOON_AMB_CUT` 注释）—— 否则地面会被冷蓝天光染成灰蓝，和远处掠射的暖褐
                分成两个色系。`wr.moon` 在会场恒为 0 ⇒ **会场零回归**。 */
-            amb.intensity = s.ambientIntensity * ambientScale * (1 - wr.moon * MOON_AMB_CUT)
+            amb.intensity = s.ambientIntensity * ambientScale * (1 - wr.moon * MOON_AMB_CUT) * (1-vac)
                 + vac * 0.06
         }
         uVacuumNight.value = vac
@@ -190,7 +190,7 @@ export function DirectionalLight() {
     return (
         <>
             <directionalLight ref={directionalLightRef} position={basePosition.toArray()} intensity={1.0} />
-            {/* 白天补的漫反射底光。**夜里强度为 0**，所以会场裸 URL 的观感不变。 */}
+            {/* 昼夜共用的漫反射底光。 */}
             <ambientLight ref={ambientRef} intensity={0} />
         </>
     )

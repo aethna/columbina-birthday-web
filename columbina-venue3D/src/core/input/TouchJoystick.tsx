@@ -1,5 +1,7 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { InputSystem } from '@core';
+import { keyBindings, type GameAction } from './controls';
+import { QNUM } from '../utils/query';
 
 interface TouchJoystickProps<T extends string> {
   input: InputSystem<T>;
@@ -13,9 +15,20 @@ interface TouchJoystickProps<T extends string> {
   };
 }
 
-export function TouchJoystick<T extends string>({ input, actions }: TouchJoystickProps<T>) {
+const SHOW_JUMP = QNUM('locomotion', 1) !== 0 && QNUM('move', 1) > 0;
+
+export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>) {
   const knobRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const jumpId = useRef<number | null>(null);
+  const endJump = (e: React.PointerEvent) => {
+    if (jumpId.current !== e.pointerId) return;
+    jumpId.current = null;
+    input.setButton(keyBindings.Space, false);
+  };
+  useEffect(() => () => {
+    if (jumpId.current !== null) input.setButton(keyBindings.Space, false);
+  }, [input]);
 
   // Config (Kept from your original file)
   const MAX_RADIUS = 50; 
@@ -120,6 +133,7 @@ export function TouchJoystick<T extends string>({ input, actions }: TouchJoystic
   };
 
   return (
+    <>
     <div 
       ref={containerRef}
       onPointerDown={handlePointerDown}
@@ -164,5 +178,24 @@ export function TouchJoystick<T extends string>({ input, actions }: TouchJoystic
         }} 
       />
     </div>
+    {SHOW_JUMP && <button type="button" data-jump aria-label="跳跃，按住滑翔"
+      onPointerDown={e => {
+        e.preventDefault();
+        if (jumpId.current !== null) return;
+        jumpId.current = e.pointerId;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        input.setButton(keyBindings.Space, true);
+      }}
+      onPointerUp={endJump} onPointerCancel={endJump} onLostPointerCapture={endJump}
+      onContextMenu={e => e.preventDefault()}
+      style={{
+        position: 'absolute', right: 22, bottom: 'calc(76px + env(safe-area-inset-bottom))',
+        zIndex: 100, width: 72, height: 72, borderRadius: '50%', color: 'white',
+        border: '1px solid #dcedff99', background: '#17244599', lineHeight: 1.45,
+        fontSize: 15, pointerEvents: 'auto', touchAction: 'none', userSelect: 'none',
+      }}>
+      跳跃<br /><small style={{ fontSize: 11 }}>按住滑翔</small>
+    </button>}
+    </>
   );
 }

@@ -17,7 +17,7 @@
  *
  * ── 目标解析为什么不另写一份「下一步该去哪」────────────────────────
  *   每一条任务行 → 一个**已注册的互动点 id**，规则与 `GameInteract` 注册时一一对应：
- *       talk 委托        → `npc:${q.targetNpc}`（交付/接取都在那个人身上）
+ *       未接取或待交差   → `npc:${q.npc}`；已接 talk 委托 → `npc:${q.targetNpc}`
  *       采集/到访委托    → `point:${pointId}:${i}`（挑离玩家最近的**可用**实例）
  *       写邀请函总览行   → `desk`（写完 11 封则 `mailbox`）
  *       宴会总览行       → `cake`
@@ -26,7 +26,8 @@
  */
 import { QNUM, QSTR } from '../utils/query';
 import { useGameStore } from '../store/gameStore';
-import { QUESTS } from './copy';
+import { QUESTS, type Quest } from './copy';
+import { tdiff, tdiffZ } from '../worldWrap';
 import { getInteractable, type Interactable } from './interact';
 import { REACH, pointXZ } from './layout';
 import { useGameStore2 } from './questStore';
@@ -123,8 +124,7 @@ export function navActiveId(): string | null {
 }
 
 function playerPos(): { x: number; z: number } | null {
-    const c = useGameStore.getState().characterRef?.current;
-    return c ? { x: c.position.x, z: c.position.z } : null;
+    return useGameStore.getState().characterRef?.current?.position ?? null;
 }
 
 function toast(text: string, sub: string): void {
@@ -132,10 +132,40 @@ function toast(text: string, sub: string): void {
     useGameStore2.getState().showToast(text, sub);
 }
 
+// 缓存实例键而非互动对象。GameInteract 每次推进任务都会重注册，箭头也要读取最新可用性。
+const pointKeys = new Map<string, string[]>();
+
+/** 小地图自动目标、点选箭头和自动行走共用同一条委托的落点解析，不混用选中状态。 */
+export function questInteractTarget(q: Quest): Interactable | undefined {
+    const st = useGameStore2.getState();
+    if (st.delivered.includes(q.id)) return;
+    if (!st.accepted.includes(q.id) || (st.collected[q.id] ?? 0) >= (q.count ?? 1)) {
+        return getInteractable(`npc:${q.npc}`);
+    }
+    if (q.kind === 'talk' && q.targetNpc) return getInteractable(`npc:${q.targetNpc}`);
+    if (!q.pointId) return;
+    let keys = pointKeys.get(q.pointId);
+    if (!keys) {
+        keys = pointXZ(q.pointId).map((_, i) => `point:${q.pointId}:${i}`);
+        pointKeys.set(q.pointId, keys);
+    }
+    const pos = playerPos();
+    let best: Interactable | undefined, distance = Infinity;
+    for (const key of keys) {
+        const it = getInteractable(key);
+        if (!it?.enabled()) continue;
+        // 轻微绕行时别让世界箭头跳到另一处，已采走的实例不再可用。
+        if (navState.target?.interactId === key) return it;
+        const dx = tdiff(it.x, pos?.x ?? 0), dz = tdiffZ(it.z, pos?.z ?? 0);
+        const d = dx * dx + dz * dz;
+        if (d < distance) { best = it; distance = d; }
+    }
+    return best;
+}
+
 /** 把任务行 id 解析成一个已注册的互动点。解析不出来返回 null。 */
 export function resolveNavTarget(questId: string): NavTarget | null {
     const st = useGameStore2.getState();
-    const pos = playerPos() ?? { x: 0, z: 0 };
 
     let itId: string | null = null;
     let label = '';
@@ -160,23 +190,7 @@ export function resolveNavTarget(questId: string): NavTarget | null {
     }
 
     if (q) {
-        if (q.kind === 'talk' && q.targetNpc) {
-            itId = `npc:${q.targetNpc}`;
-        } else if (q.pointId) {
-            /* 采集点：同一个 pointId 有多个实例（`rose×3` / `litter×5`）。
-             * 挑**离玩家最近、且当前可用**的那个 —— 已采走 / 委托没接的都会被
-             * `enabled()` 过滤掉，与地上哪些点还能按 F 完全一致。 */
-            const spots = pointXZ(q.pointId);
-            let bestD = Infinity;
-            for (let i = 0; i < spots.length; i++) {
-                const id = `point:${q.pointId}:${i}`;
-                const it = getInteractable(id);
-                if (!it || !it.enabled()) continue;
-                const d = Math.hypot(it.x - pos.x, it.z - pos.z);
-                if (d < bestD) { bestD = d; itId = id; }
-            }
-            if (!itId) return null;
-        }
+        itId = questInteractTarget(q)?.id ?? null;
     }
 
     if (!itId) return null;
@@ -282,8 +296,8 @@ export function navStep(px: number, pz: number, dt: number): { dx: number; dz: n
     const t = navState.target;
     if (!t) return null;
 
-    const dx = t.x - px;
-    const dz = t.z - pz;
+    const dx = tdiff(t.x, px);
+    const dz = tdiffZ(t.z, pz);
     const dist = Math.hypot(dx, dz);
     if (dist <= t.stopDist) {
         stopNav('arrived');
@@ -293,7 +307,7 @@ export function navStep(px: number, pz: number, dt: number): { dx: number; dz: n
     navState.walkSec += dt;
     navState.winMs += dt * 1000;
     if (navState.winMs >= STUCK_WIN_MS) {
-        const moved = Math.hypot(px - navState.winX, pz - navState.winZ);
+        const moved = Math.hypot(tdiff(px, navState.winX), tdiffZ(pz, navState.winZ));
         navState.winMs = 0;
         navState.winX = px;
         navState.winZ = pz;

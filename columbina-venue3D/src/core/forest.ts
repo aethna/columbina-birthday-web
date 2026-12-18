@@ -23,12 +23,19 @@
  * 两者都不该被森林糊掉。
  */
 import { worldHeightCPU, forestWeight, smoothstep01 } from './worldRegions';
-import { periodicWaves, wrapIndex, DENS_WAVES_L, DENS_WAVES_M, PATH_WAVES, MUSH_WAVES, WORLD_SIZE } from './worldWrap';
+import { rangeAt } from './world/ranges';
+import { RAIL_ON } from './world/railway';
+import { inSiteClearing } from './world/moonSites';
+import { southWeight, southTone } from './world/south';
+import { LEAF_TINTS } from './leafTint';
+import { periodicWaves, wrapIndex, DENS_WAVES_L, DENS_WAVES_M, PATH_WAVES, MUSH_WAVES, WORLD_SIZE, WORLD_DEPTH, tdiff, tdiffZ, wrapZ } from './worldWrap';
+import { NPC_STAND_XZ, POINT_SPOTS, pointXZ } from './game/layout';
 import { QNUM } from './utils/query';
 import { R_VIS, VISR_ON } from './world/visRadius';
 
 /** 全世界共用的种子（`?fseed=` 可覆盖）。同一颗种子 ⇒ 同一片森林。 */
 export const DEFAULT_FOREST_SEED = 20261011;
+export const ACTIVE_FOREST_SEED = QNUM('fseed', DEFAULT_FOREST_SEED)!;
 
 /** 每个 chunk 的边长（米）。相机每走过这么多米就重算一次。 */
 export const CHUNK = 32;
@@ -187,6 +194,31 @@ export interface ForestProp {
     sxz: number;
     /** 叶色编号：0 = 钴蓝 `#5984c4`，1 = 青绿 `#147e91`。非树叶件恒 0。 */
     tint: number;
+    /** 仅乔木携带线性 RGB。近树、远冠共享，不在每次相机移动时重算。 */
+    leafRGB?: readonly [number,number,number];
+}
+
+type RGB=readonly [number,number,number];
+// 与 THREE.Color(hex) 的 sRGB → 线性转换一致，仅初始化色表时计算。
+function linearRGB(hex:string):RGB{
+    const channel=(i:number)=>{
+        const c=parseInt(hex.slice(i,i+2),16)/255;
+        return c<.04045 ? c*.0773993808 : Math.pow(c*.9478672986+.0521327014,2.4);
+    };
+    return [channel(1),channel(3),channel(5)];
+}
+const northLeaves=LEAF_TINTS.map(linearRGB);
+const southLeaves=['#24675d','#328154','#59a65a','#9bc862'].map(linearRGB);
+function leafColor(x:number,z:number,key:string,tint:number,variation:number):RGB{
+    const cold=northLeaves[tint],weight=southWeight(x,z);
+    if(!weight)return cold;
+    // 颜色先跟随地貌一起成片变化；高树偏青，低矮阔冠偏暖，保留单株明暗。
+    const habit=key==='f_tall'?-.09:key==='f_oak'?.025:.07;
+    const tone=southTone(x,z)+habit+(variation-.5)*.24;
+    const warm=southLeaves[Math.max(0,Math.min(3,Math.floor(tone*4)))];
+    const gain=.82+.32*variation;
+    const channel=(i:number)=>cold[i]+(warm[i]*gain-cold[i])*weight;
+    return [channel(0),channel(1),channel(2)];
 }
 
 /**
@@ -402,28 +434,39 @@ export function onMushroomPatch(x: number, z: number): boolean {
  *    站在空地里也不会觉得是秃地。
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/** 密度场下限。0.70 ⇒ 最稀的林分也有基准概率的 70%（**不是 0**）。 */
+/** 地图色标与林下小物用原有 0.70–1；乔木单独拉开两端，地被不会随林窗一起消失。 */
 export const DENSITY_MIN = 0.70;
 
 const densCache = new Map<number, number>();
 
-/** 4 m 量化缓存的密度场。λ 最小的一层也有 ≈50 m，4 m 量化看不出来。 */
-/** ⚠️ 导出给大地图烘焙用（core/worldMapBake.ts）。 */
-export function forestDensity(x: number, z: number): number {
-    const qx = Math.round(x * 0.25);
-    const qz = Math.round(z * 0.25);
-    const key = (qx * 73856093) ^ (qz * 19349663);
+// 仅林下小物用 4 m 格中心；树木和两档地图都取实际坐标。旧异或键会让
+// (qx,qz) 与 (-qx,-qz) 共用读数。周期内按行编号，且不以首次访问点代替格心。
+const densityCols = WORLD_SIZE / 4, densityRows = WORLD_DEPTH / 4;
+export function forestDensity(x: number, z: number, cached = true): number {
+    if (!cached) return densityAt(x, z, ACTIVE_FOREST_SEED);
+    const qx = wrapIndex(Math.round(x / 4), densityCols);
+    const qz = wrapIndex(Math.round(z / 4), densityRows);
+    const key = qz * densityCols + qx;
     const hit = densCache.get(key);
     if (hit !== undefined) return hit;
+    const v = densityAt(qx * 4, qz * 4, ACTIVE_FOREST_SEED);
+    densCache.set(key, v);
+    return v;
+}
 
+/** 密度场的真身（无缓存）。 */
+function densityAt(x: number, z: number, seed:number): number {
+    // 默认种子沿用地图的山林色带；换种子则移动整片林分，而不只重抽每格的树。
+    if(seed!==DEFAULT_FOREST_SEED){
+        x+=pcg(seed,19,401)*WORLD_SIZE;
+        z+=pcg(seed,601,29)*WORLD_DEPTH;
+    }
     // 大尺度（λ ≈ 190 m）：这一片是密林还是疏林
     const big = periodicWaves(x, z, DENS_WAVES_L);
     // 中尺度（λ ≈ 51 m）：林窗 / 林间空地
     const mid = periodicWaves(x, z, DENS_WAVES_M);
     const n = big * 0.72 + mid * 0.28;
-    const v = DENSITY_MIN + (1 - DENSITY_MIN) * smoothstep01(-0.32, 0.32, n);
-    densCache.set(key, v);
-    return v;
+    return DENSITY_MIN + (1 - DENSITY_MIN) * smoothstep01(-0.32, 0.32, n);
 }
 
 /** 换种子时要清缓存（`collectForest` 里调）。 */
@@ -460,7 +503,8 @@ const LAYERS: Layer[] = [
     // m02502（用户）：**森林主体 = 参考图那种「光杆 + 顶端冠球」**（`f_oak` / `f_tall`），
     //   其余六种只做多样性补充，**数量不能压过本体** ⇒ 池子里给光杆树 15/21（≈71%），
     //   六种补充各占 1 条（各 ≈4.8%），是远处偶尔冒出来的点缀，不是主角。
-    { id: 1, cell: 7.0, p: 0.75, gMin: 0.62, gMax: 1.55, pool: [
+    // 6m 候选格 × 10%～84% 出树率，均值仍约 130 棵/公顷，但允许相邻树冠成片交叠。
+    { id: 1, cell: 6.0, p: 0.84, gMin: 0.62, gMax: 1.55, pool: [
         'f_oak', 'f_oak', 'f_oak', 'f_oak', 'f_oak',
         'f_tall', 'f_tall', 'f_tall', 'f_tall', 'f_tall',
         'f_oak', 'f_oak', 'f_oak', 'f_tall', 'f_tall',
@@ -473,7 +517,8 @@ const LAYERS: Layer[] = [
     // 地被：草丛（调稀一半，把预算让给树；会场的 100 万根草另外算）
     { id: 3, cell: 2.9, p: 0.78, gMin: 0.60, gMax: 1.40, pool: ['f_grass_a', 'f_grass_b'], maxSlope: 1.40, dens: true },
     // 花
-    { id: 4, cell: 5.0, p: 0.40, gMin: 0.60, gMax: 1.35, pool: ['f_flower_a', 'f_flower_b', 'f_flower_c', 'f_flower_d', 'f_flower_e'], maxSlope: 1.20, dens: true },
+    { id: 4, cell: 5.0, p: 0.40, gMin: 0.60, gMax: 1.35, pool: ['f_flower_a', 'f_flower_b', 'f_flower_c', 'f_flower_d', 'f_flower_e'], maxSlope: 1.20, dens: true,
+        gate: (x,z) => !isMeadow(x,z) }, // 绿坡改用月坑花带，不再叠放林下杂花。
     // 石头
     { id: 5, cell: 9.5, p: 0.40, gMin: 0.45, gMax: 1.70, pool: ['f_rock_a', 'f_rock_b', 'f_rock_c', 'f_rockmoss'], maxSlope: 1.80, dens: true },
     // 巨石（少而大；单件 26k 三角，是全场最贵的素材，压密度）
@@ -497,6 +542,43 @@ const LAYERS: Layer[] = [
     { id: 10, cell: 1.15, p: 1.00, gMin: 0.90, gMax: 1.18, pool: ['f_slab'], maxSlope: 0.55, gate: onPath },
 ];
 
+// 注册表还包括历史素材。只加载散布层可达的模型和对应的低模，避免预热空槽。
+const reachable=new Set(LAYERS.flatMap(layer=>layer.pool));
+for(const key of reachable){
+    const low=FOREST_ASSETS[key].lodLo;
+    if(low)reachable.add(low);
+}
+export const activeForestKeys=Object.keys(FOREST_ASSETS).filter(key=>reachable.has(key));
+
+// 各层先定整数格数，再反算两轴实际格距。仅折回随机数、仍乘名义格距会每圈漂移数米。
+const grids = LAYERS.map(layer=>{
+    const cols=Math.round(WORLD_SIZE/layer.cell),rows=Math.round(WORLD_DEPTH/layer.cell);
+    return {layer,cols,rows,dx:WORLD_SIZE/cols,dz:WORLD_DEPTH/rows};
+});
+const treeGrid=grids.find(g=>g.layer.leafy)!;
+function isMeadow(x:number,z:number) {
+    return RAIL_ON && southWeight(x,z)>=.5;
+}
+function treeProbability(x:number,z:number,seed:number){
+    const stand=smoothstep01(DENSITY_MIN,1,densityAt(x,z,seed));
+    // 会场与月坑都有禁入带，不能把中间仅存的林缘再抽成空走廊。
+    // 离会场一格外就交还给自然林分，允许完整的林窗；不提高密林原有上限。
+    const fringe=.24-.14*smoothstep01(96,96+CHUNK,Math.hypot(x,z));
+    // 只下调红区准入线，不重排树位。默认地图按 pcg/woodland 排序，.42832 落在
+    // 第 844 和 845 棵之间，正好从 1.71 的 1266 棵再减 1/3；南坡独立。
+    const woodland=Math.max(fringe,.10+(treeGrid.layer.p-.10)*stand);
+    return isMeadow(x,z) ? woodland / 5 : woodland * .42832;
+}
+const clearings=[...Object.values(NPC_STAND_XZ),...Object.keys(POINT_SPOTS).flatMap(pointXZ)];
+function nearInteraction(x:number,z:number){
+    // 互动半径 2.6m + 最粗碰撞半径 1.05m，再留半步余地，也覆盖空身旁的派蒙。
+    for(const [px,pz] of clearings){
+        const dx=tdiff(x,px);
+        if(Math.abs(dx)<4.5 && dx*dx+tdiffZ(z,pz)**2<4.5**2)return true;
+    }
+    return false;
+}
+
 /** 整数哈希 → [0,1)。三输入 PCG，确定性（**不要**换成 `fract(sin())`，判据 N）。 */
 function pcg(a: number, b: number, c: number): number {
     let h = (0x9e3779b9 ^ Math.imul(a | 0, 0x85ebca6b) ^ Math.imul(b | 0, 0xc2b2ae35) ^ Math.imul(c | 0, 0x27d4eb2f)) | 0;
@@ -515,54 +597,42 @@ function slopeAt(x: number, z: number, h0: number): number {
 }
 
 /** 一个 chunk 内的全部候选点。`push` 收集通过的件。 */
-function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: number, push: (p: ForestProp) => void): void {
-    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: number, push: (p: ForestProp) => void, canopy = false): void {
+    // 先在母图上完成准入、坡度、格心采样，最终只平移输出坐标。32m 分区整除两轴。
+    const x0 = tdiff(cx * CHUNK,0), z0 = wrapZ(cz * CHUNK);
+    const shiftX=cx*CHUNK-x0, shiftZ=cz*CHUNK-z0;
     const cull2 = CULL_R * CULL_R;
 
-    for (const L of LAYERS) {
-        // 只遍历**格原点落在本 chunk 内**的格子 —— 相邻 chunk 不会重复出件
-        //（点会因抖动溢出格到隔壁 chunk 一点点，但它是被格原点所在的那个 chunk 拥有的）
-        const giLo = Math.floor(x0 / L.cell), giHi = Math.floor((x0 + CHUNK - 1e-6) / L.cell);
-        const gjLo = Math.floor(z0 / L.cell), gjHi = Math.floor((z0 + CHUNK - 1e-6) / L.cell);
-
-        /* ★★ 伪大世界（用户 m01512）—— 地图拼接的核心就这三行 ★★
-           所有随机数只看**折回后**的格子索引 (wgi, wgj)，而位置仍然用未折回的 (gi, gj)。
-           于是格子 (gi, gj) 与 (gi + NCI, gj + NCJ) 生成的**是同一件东西**，
-           只是位置正好差一个 WORLD_SIZE ⇒ 走出边界就从另一边接上，不需要传送。
-
-           NCI = round(WORLD_SIZE / L.cell)：每层**各自**以约 768 m 为周期。
-           各层周期相差不到 0.5%（6.2×124 = 768.8 vs 2.9×265 = 768.5），
-           合起来的重复感反而更弱 —— 比强行让所有 cell 都整除 768 更划算
-           （那要求把 6.2 改成 6、2.9 改成 3，等于重调一遍全部配比）。 */
-        const NCI = Math.max(1, Math.round(WORLD_SIZE / L.cell));
-
+    for (const {layer:L,cols,rows,dx,dz} of grids) {
+        if (canopy && !L.leafy) continue;
+        // Enumerate intersecting cells, but only the tile containing the jittered
+        // root owns it. Adjacent 32 m tiles used to emit the same edge cells twice.
+        const giLo = Math.floor(x0 / dx), giHi = Math.ceil((x0 + CHUNK) / dx)-1;
+        const gjLo = Math.floor(z0 / dz), gjHi = Math.ceil((z0 + CHUNK) / dz)-1;
 
         for (let gi = giLo; gi <= giHi; gi++) {
             for (let gj = gjLo; gj <= gjHi; gj++) {
-                const wgi = wrapIndex(gi, NCI), wgj = wrapIndex(gj, NCI);
-                const x = (gi + pcg(seed + L.id * 977, wgi, wgj)) * L.cell;
-                const z = (gj + pcg(seed + L.id * 1319, wgi, wgj)) * L.cell;
+                const wgi = wrapIndex(gi, cols), wgj = wrapIndex(gj, rows);
+                const x = (gi + pcg(seed + L.id * 977, wgi, wgj)) * dx;
+                const z = (gj + pcg(seed + L.id * 1319, wgi, wgj)) * dz;
+                if (x < x0 || x >= x0 + CHUNK || z < z0 || z >= z0 + CHUNK) continue;
+                const ddx = x - (camX-shiftX), ddz = z - (camZ-shiftZ);
+                const d2 = ddx * ddx + ddz * ddz;
+                if (!canopy && d2 > cull2) continue;
 
-                /* ★★ 出件概率 = 基准 × 林分密度场 ★★
-                   ⚠️ 原来这里是 `if (pcg(...) > L.p) continue;` —— 独立白噪声阈值。
-                   p 越过二维方格点渗流阈值 0.592746 之后，占据格会连成贯通大簇、
-                   空区也连成大片，就是用户说的「密一片、空一片」（见 `forestDensity` 的长注释）。
-                   现在乘上空间连续的 `forestDensity(x,z) ∈ [0.70, 1]`，
-                   疏密沿地图平滑变化，空地是有形状的林窗。 */
-                const th = L.dens ? L.p * forestDensity(x, z) : L.p;
+                // 乔木按地图的连续色带形成林窗和密林。近景与远景在同一根位做一次确定性筛选。
+                const th = L.leafy ? treeProbability(x,z,seed)
+                    : L.dens ? L.p * forestDensity(x,z) : L.p;
                 if (pcg(seed + L.id * 101, wgi, wgj) > th) continue;
 
                 if (L.gate && !L.gate(x, z)) continue;
-
-                const ddx = x - camX, ddz = z - camZ;
-                const d2 = ddx * ddx + ddz * ddz;
-                if (d2 > cull2) continue;
+                if (RAIL_ON && inSiteClearing(x,z)) continue;
 
                 /* ★ 近密远疏（用户 m08938）：越过 `FAR_TIERS` 的阈值之后按确定性 PCG 抽稀。
                  *   ⚠️ 盐用 `97531`，是这层**没用过**的通道 —— 复用别的盐会跟出件概率耦合。
                  *   ⚠️ 放在 `cull2` 之后、`forestWeight` 之前：这几步都能 `continue`，
                  *      先做最便宜的平方比较。 */
-                const keep = distanceKeep(d2);
+                const keep = canopy ? 1 : distanceKeep(d2);
                 if (keep < 1.0 && pcg(seed + L.id * 97531, wgi, wgj) > keep) continue;
 
                 // 会场 / 月球之内不出件；边缘按权重淡出（不出现一圈硬边界）
@@ -571,7 +641,9 @@ function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: 
                 //    —— 就是 m07134「人物走远后，只剩草地」那件事。
                 const w = forestWeight(x, z);
                 if (w < 0.02) continue;
+                if (rangeAt(x,z,3)>28 || rangeAt(x,z,1)+rangeAt(x,z,2)>86) continue;
                 if (pcg(seed + L.id * 7919, wgi, wgj) > Math.min(1, w * 1.7)) continue;
+                if (L.leafy && nearInteraction(x,z)) continue;
 
                 const y = worldHeightCPU(x, z);
                 if (L.maxSlope > 0 && slopeAt(x, z, y) > L.maxSlope) continue;
@@ -596,19 +668,61 @@ function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: 
                  * 直接当米用 ⇒ 树高变成 1.1 米，整片森林的树都埋在草里看不见，
                  * 出图上「一棵树都没有」，查了半天才发现是量纲错了。 */
                 const base = FOREST_ASSETS[key]?.h ?? 1.0;
-
+                const tint=L.leafy && pcg(seed + L.id * 3571,wgi,wgj)>=.5 ? 1 : 0;
                 push({
                     key,
-                    x, z, y,
+                    x:x+shiftX, z:z+shiftZ, y,
                     rot: r4 * Math.PI * 2,
                     h: base * (L.gMin + r5 * (L.gMax - L.gMin)),
                     sxz: 0.78 + pcg(seed + L.id * 9151, wgi, wgj) * 0.50,
-                    // 叶色：同一棵树在**两种颜色之间按位置定**，所以一片林子里两色混长
-                    tint: L.leafy ? (pcg(seed + L.id * 3571, wgi, wgj) < 0.5 ? 0 : 1) : 0,
+                    tint,
+                    leafRGB:L.leafy ? leafColor(x,z,key,tint,pcg(seed+1733,wgi,wgj)) : undefined,
                 });
             }
         }
     }
+}
+
+// 用实际格距和未折回位置：近树仅摘除同一世界副本中的远树。
+export function treeCellId(p: ForestProp) {
+    return Math.floor(p.x/treeGrid.dx)*65536+Math.floor(p.z/treeGrid.dz);
+}
+export function needsCrown(p: ForestProp, supplied: ReadonlySet<number> | null) {
+    return !supplied?.has(treeCellId(p));
+}
+
+/** Only the tree stratum; never spawn ground clutter or colliders for the vista. */
+export function collectTreeTile(cx: number, cz: number, seed: number, push: (p: ForestProp) => void) {
+    collectChunk(cx, cz, seed, 0, 0, push, true);
+}
+
+// Keep one tile beyond the visible edge. A camera moving across a cell boundary
+// replaces just one row/column; no camera-relative coordinates enter the seed.
+export const CANOPY_RADIUS = 232;
+export function createTreeWindow(seed: number) {
+    const radius = Math.ceil(CANOPY_RADIUS / CHUNK);
+    let tiles = new Map<string, ForestProp[]>();
+    let lastX = NaN, lastZ = NaN;
+    return {
+        update(x: number, z: number) {
+            const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+            if (cx === lastX && cz === lastZ) return tiles;
+            const next = new Map<string, ForestProp[]>();
+            for (let i = cx-radius; i <= cx+radius; i++) {
+                for (let j = cz-radius; j <= cz+radius; j++) {
+                    const key = `${i},${j}`;
+                    let tile = tiles.get(key);
+                    if (!tile) {
+                        tile = [];
+                        collectTreeTile(i,j,seed,p=>tile!.push(p));
+                    }
+                    next.set(key,tile);
+                }
+            }
+            lastX = cx; lastZ = cz;
+            return tiles = next;
+        },
+    };
 }
 
 /**

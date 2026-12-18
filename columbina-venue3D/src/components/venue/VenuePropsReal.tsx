@@ -25,8 +25,7 @@
  * 和 10 条 ruin 摆位**，只换「取哪个 mesh」。用户 m08676 任务2 之后改成
  * **「中间空地 + 四周一圈树」**（见下面 `RING_*` 常量），建筑全部撤掉。
  */
-import { useEffect, useState } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useLocalAsset } from '../world/stream';
 import * as THREE from 'three/webgpu';
 import { vec3, vec4, float, dot, texture, uv } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -274,6 +273,8 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
                         node.emissiveIntensity = EMIS * LEAF_EMIS;
                     }
                     if (m.map) {
+                        // colorNode 负责取色；保存所有权供离区时释放，不能只挂在 TSL 闭包里。
+                        node.map = m.map;
                         const t = texture(m.map, uv());
                         const lumN = dot(t.rgb, vec3(0.2126, 0.7152, 0.0722));
                         /* ⚠️ `colorNode` 给 vec4 时要把 `t.a` 一起交出去 —— 给 vec3 的话
@@ -412,31 +413,17 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
     return group;
 }
 
+async function loadRing() {
+    const sb:string[]=[];
+    const g=await buildReal(sb);
+    g.name='venue-ring';
+    sb.forEach(s=>console.log(s));
+    return g;
+}
+
 export function VenuePropsReal({ visible = true }: { visible?: boolean }) {
-    const [group, setGroup] = useState<THREE.Group | null>(null);
-    useEffect(() => {
-        let dead = false;
-        const sb: string[] = [];
-        buildReal(sb)
-            .then((g) => {
-                sb.forEach((s) => console.log(s));
-                if (!dead) setGroup(g);
-            })
-            .catch((e) => console.log('[venue-real] 构建失败 ' + e));
-        return () => { dead = true; };
-    }, []);
-    /* ★★ 距离剔除（用户 m02260 / m02439 两次点名）★★
-       「不要渲染草地刷新外的东西，省显卡资源」。
-       会场树环半径 29 m，而地形盘半宽只有 TERRAIN_AREA/2 = 80 m。
-       相机退到 120 m 之外时，这圈树已经**悬在地形盘之外**了 —— 实机截图上就是
-       天边黑带里那一排发光的树（叶子有自发光，雾压不住它们）。
-       所以这里直接 `visible = false`，连 draw call 都不发。 */
-    const HIDE_R = 120;
-    useFrame(({ camera }) => {
-        if (!group) return;
-        const dx = camera.position.x, dz = camera.position.z;
-        group.visible = visible && dx * dx + dz * dz < HIDE_R * HIDE_R;
-    });
+    const group=useLocalAsset(loadRing);
+    // The parent gate handles both distance and placement of the nearest copy.
     if (!group) return null;
     return <primitive object={group} visible={visible} />;
 }

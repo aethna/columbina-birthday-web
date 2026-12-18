@@ -1,9 +1,8 @@
 /* ══════════════════════════════════════════════════════════════════════════════
- * 月坑浅水 · 水面网格 + TSL 材质
+ * 月湖 · 单个环形网格 + TSL 材质。?lake=0 回退到旧浅水环。
  *
- * 几何（task-25 起）：**坑缘外的一圈水平水环**（`POND_R_IN 25.5 ~ POND_R_OUT 33`，宽 7.5 m），
- *       顶点高度一律 = `waterState.POND_WATER_Y`（asset 的 task-24 在平地上挖了 0.32 m 环槽，
- *       水面比槽底高 ≈0.30 m ⇒ 一整圈**水平**的水面）。坑内 `r ≤ 25` 只有花与飞船，没有水。
+ * 几何：r25.5~60，内岛干燥，四个 r29 任务点和灯方向的浅滩水深仍是 0.30m；
+ *       深浅过渡与槽底共用 lakeDeepWeightNode，水位统一取自 pondWaterY()。
  *       旧方案（`'sheet'`，贴地形抬升）保留在 `waterState.SURFACE_MODE`，`?watermode=sheet` 可回放。
  *
  * ── 2026-10-21 用户反馈2：「水体很差」──────────────────────────────────────
@@ -23,30 +22,32 @@
  *    菲涅尔反射率→1，天空/月光会把整片水洗成灰白。所以这里**自己算光照**：
  *    法线贴图 → 自己算 N、V、L → 自己合成天空反射与高光。
  *
- * 硬约束（task-20）：
- * · 不改 `Terrain.tsx` 的材质（task-19 的 scope），这里是一块**独立的贴地薄片**。
- * · 不动船位/碰撞：水面只是画上去的，`worldHeightCPU` 一个字节都没改。
- * · 接 `visRadius.ts`：以坑心为锚点做 `R_VIS` 剔除（60 m 回望时整块水不提交）。
- * · `?craterwater=0` 整体关掉 ⇒ 回到 task-19 的暗蓝地面。
+ * · 不改 Terrain 的主盘；LakeGround 只补远岸。?craterwater=0 关水不关地形。
+ * · 水域整体渐隐 + 扇区视锥裁剪。材质首次进入预热范围仍提交一次。
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 import {
-    float, vec2, vec3, vec4, length, smoothstep, mix, positionWorld, positionLocal,
-    cameraPosition, fract, max, min, abs, dot, texture, normalize, sin, clamp, mul,
+    Fn, If, float, vec2, vec3, vec4, length, smoothstep, mix, positionWorld, positionLocal,
+    cameraPosition, max, min, abs, dot, texture, normalize, sin, clamp, uniform,
     mx_fractal_noise_float, mx_worley_noise_float,
 } from 'three/tsl';
-import { useVisGate } from '../../core/world/visRadius';
+import { qualityProfile } from '../../core/quality';
+import { lakeDeepWeightNode } from '../../core/shaders/worldHeight';
+import { alignLake, createLakeFrustum, lakeFade } from '../../core/world/lakeView';
+import { LakeGround } from './LakeGround';
+import { RAIL_ON } from '../../core/world/railway';
+import { VISTA_CLIP } from '../../core/world/visRadius';
 import { QNUM } from '../../core/utils/query';
 import {
     EDGE_FADE, POND_CX, POND_CZ, POND_DEPTH, POND_DEPTH_MAX, POND_R_IN, POND_R_OUT,
-    pondWaterY, RIPPLE_COUNT, RIPPLE_MAX_R, RIPPLE_SPEED, SURFACE_MODE, WATER_ON,
-    pondMaskAt, tickWaterTime, uWaterContact, uWaterPlayer, uWaterTime, uWaterVel, waterYAt,
+    pondWaterY, SURFACE_MODE, WATER_ON,
+    pondMaskAt, rippleMask, tickWaterTime, uWaterContact, uWaterPlayer, uWaterTime, uWaterVel, waterYAt,
 } from '../../core/world/waterState';
-import { uSkyHorizon, uSkyTop, uStarIntensity, uSunColor, uSunDir } from '../../core/shaders/uniforms';
-import { worldHeightCPU } from '../../core/worldRegions';
+import { uSkyHorizon, uSkyTop, uSkyBlend, uSunColor, uSunDir } from '../../core/shaders/uniforms';
+import { LAKE_ON, worldHeightCPU } from '../../core/worldRegions';
 
 /* ── 0. 外观常数 ─────────────────────────────────────────────────────────── */
 
@@ -95,6 +96,9 @@ const OP_MAX = 0.97;
  *  · `FOAM_W 0.55 → 0.28`：岸带要 ≤0.6 m（验收），0.28 m 的半宽 ⇒ 全宽 0.56 m。
  *  · `SKY_REFL 0.55 → 0.14`：见 `C_SHEEN` 的注释。 */
 const WOP = QNUM('wop', 1)!;
+const WATER_FRUSTUM_CULL = QNUM('waterfrustum', 1) !== 0;
+const WAVE_AMPLITUDES = [0.010, 0.006, 0.004] as const;
+const WAVE_BOUND = WAVE_AMPLITUDES[0] + WAVE_AMPLITUDES[1] + WAVE_AMPLITUDES[2] + 0.001;
 const WSIDE = QNUM('wside', 1)!;
 const NORMAL_STRENGTH = QNUM('wnorm', 0.55)!;
 const NORMAL_TILE = QNUM('wtile', 9.0)!;
@@ -145,8 +149,10 @@ const WAKE_L = QNUM('wwakel', 2.1)!;
  *  （⚠️ `QNUM` 把 ≤0 当无效值，要彻底关尾迹请用 `?wwake=0`）。 */
 const WAKE_LEAD = QNUM('wwakelead', 0.18)!;
 
-const NUM_ANG = 160;
-const NUM_RAD = 48;
+const NUM_ANG = qualityProfile.tier === 'low' ? 128 : 192;
+const NUM_RAD = qualityProfile.tier === 'low' ? 24 : 48;
+const NORMAL_LAYERS = qualityProfile.tier === 'low' ? 2 : qualityProfile.tier === 'balanced' ? 3 : 4;
+const uLakeFade = uniform(1);
 
 /* 法线贴图（512×512 **RGBA** PNG，由 `waternormals.jpg`（three.js 官方 1024²，MIT，
  *  `cdn.jsdelivr.net/gh/mrdoob/three.js@dev/examples/textures/waternormals.jpg`）降采样 + 重新单位化而来）。
@@ -166,7 +172,7 @@ function normalTex(): THREE.Texture {
     const t = new THREE.TextureLoader().load('/textures/water/waternormals.png');
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = THREE.NoColorSpace;
-    t.anisotropy = 4;
+    t.anisotropy = qualityProfile.tier === 'high' ? 4 : 1;
     _normalTex = t;
     return t;
 }
@@ -181,7 +187,7 @@ function planeWaterY(): number {
     return pondWaterY();
 }
 
-function buildSurface(): THREE.BufferGeometry {
+export function buildSurface(): THREE.BufferGeometry {
     /* 平面模式只多铺 0.8 m 淡出带：环带已经站在坑缘外的平地上，铺太宽会盖到坑缘脊上。
        贴地形模式沿用 1.0 m + EDGE_FADE（要跟着坡走）。 */
     const pad = SURFACE_MODE === 'plane' ? 0.8 : EDGE_FADE + 1.0;
@@ -214,7 +220,7 @@ function buildSurface(): THREE.BufferGeometry {
             const b = a + 1;
             const c = a + (NUM_ANG + 1);
             const d = c + 1;
-            idx.push(a, c, b, b, c, d);
+            idx.push(a, b, c, b, d, c); // 朝上；?wside=0 时也能从岸上看到。
         }
     }
     const g = new THREE.BufferGeometry();
@@ -222,7 +228,10 @@ function buildSurface(): THREE.BufferGeometry {
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g.setIndex(idx);
     g.computeVertexNormals();
+    g.computeBoundingBox();
     g.computeBoundingSphere();
+    // Pad the static sphere for the shader's vertical displacement and rounding.
+    if (g.boundingSphere) g.boundingSphere.radius += WAVE_BOUND;
     return g;
 }
 
@@ -241,17 +250,23 @@ function buildSurface(): THREE.BufferGeometry {
  *     `mx_*` 的输入是**格点单位**（一个整数步 ≈ 1 个噪声单元），所以这里把米直接喂进去，
  *     `v * 0.8` 表示「一个噪声单元 ≈ 1.25 m」，对岸带和尾迹都是合适的尺度。 */
 function laceNoise(v: any): any {
+    // 中低档复用滚动法线图。片元在岸边/脚边的非一致分支中，必须显式指定 mip。
+    if (qualityProfile.tier !== 'high') {
+        const n = texture(normalTex(), v.mul(0.16), float(1.0)).xy;
+        return n.x.add(n.y).sub(1).mul(1.65);
+    }
     return mx_fractal_noise_float(vec3(v.x, v.y, float(0.0)).mul(float(0.8)), 3, 2.0, 0.5)
         .mul(float(0.7))
         .add(mx_worley_noise_float(vec3(v.x, v.y, float(3.7)).mul(float(2.1)), 2.0)
             .sub(float(0.5)).mul(float(0.6)));
 }
 
-function buildMaterial(): THREE.MeshBasicNodeMaterial {
+export function buildMaterial(): THREE.MeshBasicNodeMaterial {
     const m = new THREE.MeshBasicNodeMaterial();
     m.transparent = true;
     m.depthWrite = false;          // 与飞船/石头的前后关系交给 transparent 排序
     m.side = WSIDE > 0 ? THREE.DoubleSide : THREE.FrontSide;
+    m.forceSinglePass = true;
     m.fog = true;
 
     /* ── 顶点波：只做**观感**的 ±2 cm 起伏，让水平面不是一块数学平面。
@@ -262,26 +277,27 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
        ⚠️ `positionNode` 是**局部**坐标（mesh 挂在坑心）⇒ 必须用 `positionLocal`，
           用 `positionWorld` 会把坑心偏移再叠一次，整块水飞出去。 */
     const tw = uWaterTime;
-    const wx = positionWorld.x;
-    const wz = positionWorld.z;
-    const wave = sin(wx.mul(0.83).add(wz.mul(0.47)).add(tw.mul(0.75))).mul(0.010)
-        .add(sin(wx.mul(-1.37).add(wz.mul(1.09)).add(tw.mul(1.15))).mul(0.006))
-        .add(sin(wx.mul(2.11).add(wz.mul(-1.83)).add(tw.mul(1.65))).mul(0.004));
+    // 纹理与形状锁在母本；相机、接触、尾迹仍用与当前角色同份副本的世界坐标。
+    const rel = positionLocal.xz;
+    const sampleXZ = rel.add(vec2(POND_CX, POND_CZ));
+    const wx = sampleXZ.x;
+    const wz = sampleXZ.y;
+    const wave = sin(wx.mul(0.83).add(wz.mul(0.47)).add(tw.mul(0.75))).mul(WAVE_AMPLITUDES[0])
+        .add(sin(wx.mul(-1.37).add(wz.mul(1.09)).add(tw.mul(1.15))).mul(WAVE_AMPLITUDES[1]))
+        .add(sin(wx.mul(2.11).add(wz.mul(-1.83)).add(tw.mul(1.65))).mul(WAVE_AMPLITUDES[2]));
     m.positionNode = vec3(positionLocal.x, positionLocal.y.add(wave), positionLocal.z);
 
     /* ── 环带遮罩（片元版）：与 CPU 侧 `pondMaskAt` 同一条式子 ⇒ 边缘淡出对得上。 */
-    const center = vec2(POND_CX, POND_CZ);
-    const rel = positionWorld.xz.sub(center);
     const r = length(rel);
     const edge = Math.max(1e-3, EDGE_FADE);
-    const inn = smoothstep(float(POND_R_IN - edge), float(POND_R_IN), r);
+    const inn = LAKE_ON ? smoothstep(float(POND_R_IN), float(POND_R_IN + edge), r)
+        : smoothstep(float(POND_R_IN - edge), float(POND_R_IN), r);
     const out = float(1.0).sub(smoothstep(float(POND_R_OUT - edge), float(POND_R_OUT), r));
     const mask = inn.mul(out);
 
-    /* 径向归一化 0（内缘）→ 1（外缘）。环槽底是平的，真实水深在整条带上几乎一样，
-       所以这里用「两端浅、中间深」的观感曲线，而不是去采样 GPU 地形高度（贵且没必要）。 */
+    /* 月湖用真实深浅及浅滩，旧浅水环才用两端浅、中间深的视觉曲线。 */
     const radT = clamp(r.sub(float(POND_R_IN)).div(float(POND_R_OUT - POND_R_IN)), float(0), float(1));
-    const depthT = smoothstep(float(0.0), float(0.30), radT)
+    const depthT = LAKE_ON ? lakeDeepWeightNode(rel.x, rel.y, r) : smoothstep(float(0.0), float(0.30), radT)
         .mul(float(1.0).sub(smoothstep(float(0.62), float(1.0), radT)));
 
     /* ── ① 四层异缩放法线贴图（2026-10-22：两层 → 四层，去点阵）────────────────
@@ -309,11 +325,11 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
     ];
     const tileMul = float(NORMAL_TILE / 9.0);
     let tilt = vec3(0.0, 0.0, 0.0);
-    for (let i = 0; i < N_LAYERS.length; i++) {
+    for (let i = 0; i < NORMAL_LAYERS; i++) {
         const [tile, flow, wgt] = N_LAYERS[i];
         /* 第一层的米数由 `?wtile=` 缩放，其余三层跟着同比例走，保持互不成整数比的关系。 */
         const sc = float(tile).mul(tileMul);
-        const uv = positionWorld.xz.div(sc)
+        const uv = sampleXZ.div(sc)
             .add(vec2(t.mul(flow[0]), t.mul(flow[1])))
             .add(vec2(i * 0.317, i * 0.713));
         const n = texture(nTex, uv).rgb.mul(2.0).sub(1.0);
@@ -330,30 +346,20 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
      *      512/2.2 = 232.7 uv/s，与水波 1~2 m/s 的量级吻合；
      *    · 第三维偏移 `z = 7.3` 与另四层（由 `i*0.317` 推出的 0 / 1 / 2 / 3）错开。
      *  ⚠️ 只加在最前面（`tilt` 的第一项），不加新的循环，代价约 1 次纹理采样。 */
-    {
-        const uvF = positionWorld.xz.div(float(FINE_TILE))
+    if (qualityProfile.tier !== 'low') {
+        const uvF = sampleXZ.div(float(FINE_TILE))
             .add(vec2(t.mul(0.62), t.mul(-0.41)))
             .add(vec2(0.271, 0.912));
         const nF = texture(nTex, uvF).rgb.mul(2.0).sub(1.0);
         tilt = tilt.add(vec3(nF.x, float(0.0), nF.y).mul(float(FINE_WEIGHT)));
     }
-    tilt = tilt.mul(float(NORMAL_STRENGTH));
+    tilt = tilt.mul(float(NORMAL_STRENGTH / (NORMAL_LAYERS === 2 ? 0.58 : NORMAL_LAYERS === 3 ? 0.84 : 1)));
 
     /* ── 跟着人走的环形涟漪：接进法线扰动，让它真的「推」水面而不是只变亮 ── */
     const p = uWaterPlayer;
     const dpv = positionWorld.xz.sub(vec2(p.x, p.y));
     const dp = length(dpv);
-    let ring = float(0.0);
-    for (let i = 0; i < RIPPLE_COUNT; i++) {
-        const ph = fract(t.mul(float(RIPPLE_SPEED)).add(float(i / RIPPLE_COUNT)));
-        const rad = ph.mul(float(RIPPLE_MAX_R));
-        /* ⚠️ 2026-10-22 第三轮（t1）：带宽 0.22~0.42 m → 0.13~0.26 m。
-           宽环 + 2.6 m 半径叠起来读作「横跨画面的同心巨环」，收窄后是三圈细涟漪。 */
-        const w = float(0.13).add(ph.mul(0.13));
-        const band = float(1.0).sub(smoothstep(float(0.0), w, abs(dp.sub(rad))));
-        ring = ring.add(band.mul(float(1.0).sub(ph)));
-    }
-    ring = min(ring.mul(p.w), float(1.0));
+    const ring = rippleMask(dp, t);
     /* 涟漪方向 = 由玩家指向外的径向单位向量；没有它，扰动只是一层静态噪声。 */
     const dpDir = dpv.div(max(dp, float(1e-3)));
     /* ★ t1：法线扰动强度 0.40 → 0.22（强度减半口径，见 ③ 泡沫 alpha 同步减半）。 */
@@ -394,13 +400,19 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
        不拖毛边到 0.30 m 外；中心也会被噪声打出洞 ⇒ 读作碎沫，不是一盘白油。 */
     const contactDisk = float(1.0).sub(smoothstep(float(0.0), float(CONTACT_R), cdist));
     const contactEnv = contactDisk.mul(contactDisk);
-    const contactLaceA = laceNoise(positionWorld.xz.mul(float(3.4)).add(vec2(t.mul(0.07), t.mul(-0.05))))
-        .mul(0.5).add(0.5);
-    const contactLaceB = laceNoise(positionWorld.xz.mul(float(9.1)).add(vec2(t.mul(-0.13), t.mul(0.11))))
-        .mul(0.5).add(0.5);
-    const contactLace = contactLaceA.mul(0.62).add(contactLaceB.mul(0.38));
-    const contact = smoothstep(float(0.40), float(0.70), contactLace)
-        .mul(contactEnv).mul(contactOn).mul(float(CONTACT_GAIN));
+    const contact = Fn(() => {
+        const foam = float(0).toVar();
+        If(contactOn.notEqual(0).and(contactEnv.notEqual(0)), () => {
+            const laceA = laceNoise(sampleXZ.mul(3.4).add(vec2(t.mul(0.07), t.mul(-0.05))))
+                .mul(0.5).add(0.5);
+            const laceB = laceNoise(sampleXZ.mul(9.1).add(vec2(t.mul(-0.13), t.mul(0.11))))
+                .mul(0.5).add(0.5);
+            const lace = laceA.mul(0.62).add(laceB.mul(0.38));
+            foam.assign(smoothstep(float(0.40), float(0.70), lace)
+                .mul(contactEnv).mul(contactOn).mul(smoothstep(0, 0.14, contactDepth)).mul(float(CONTACT_GAIN)));
+        });
+        return foam;
+    })();
 
     /* ② 尾迹：把「到接触点的位移」投到速度方向 / 垂直方向，得到沿运动方向拉长的椭圆。
          速度归零时 `vlen` 很小 ⇒ 尾迹自然消失（不需要额外的时间衰减）。
@@ -415,35 +427,42 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
          横向展开量改用 `backDist`，身前不再有 V 形收窄。 */
     const vel2 = vec2(uWaterVel.x, uWaterVel.y);
     const vlen = length(vel2);
-    const vdir = vel2.div(max(vlen, float(1e-3)));
-    const crel = positionWorld.xz.sub(vec2(cpos.x, cpos.y));
-    const along = dot(crel, vdir);          // + = 前方（还没走到），- = 身后
-    const across = abs(dot(crel, vec2(vdir.y.mul(-1.0), vdir.x)));
-    const backDist = max(along.mul(-1.0), float(0.0));
-    const foreDist = max(along, float(0.0));
-    /* 只画在**身后**（`along < 0`），并把长度按速度缩放：慢慢走尾迹短。 */
-    const wakeLen = float(WAKE_L).mul(clamp(vlen.div(float(2.2)), float(0.25), float(1.0)));
-    const wakeBack = float(1.0).sub(smoothstep(float(0.0), wakeLen, backDist));
-    /* ★ t1 前向截断：`foreDist > WAKE_LEAD` 立刻归零 ⇒ 白条不再长到人之前。 */
-    const wakeFore = float(1.0).sub(smoothstep(float(0.0), float(WAKE_LEAD), foreDist));
-    const wakeBehind = wakeBack.mul(wakeFore);
-    const wakeSide = float(1.0).sub(smoothstep(float(0.0), float(WAKE_W), across));
-    /* 越靠近身后中心越亮，往外张成一个 V：横向容差随**身后**距离变宽。 */
-    const wakeSpread = float(WAKE_W).mul(float(0.55).add(backDist.div(wakeLen).mul(1.5)));
-    const wakeV = float(1.0).sub(smoothstep(float(0.0), wakeSpread, across));
-    const wakeBand = wakeBehind.mul(wakeSide.mul(0.35).add(wakeV.mul(0.65)));
-    /* ★ t1：单频 lace → 双频（1.5 / 6.7 周期），阈值 0.32~0.82
-       ⇒ 连续亮条变「一串碎沫 + 短 V」，不再是一条实线（0.36/0.86 实测过一轮，
-       速度 1.09 m/s 时尾迹整体掉到看不出，属过度矫正）。 */
-    const wakeLaceA = laceNoise(positionWorld.xz.mul(float(1.5)).add(vec2(t.mul(0.11), t.mul(-0.09))))
-        .mul(0.5).add(0.5);
-    const wakeLaceB = laceNoise(positionWorld.xz.mul(float(6.7)).add(vec2(t.mul(-0.17), t.mul(0.21))))
-        .mul(0.5).add(0.5);
-    const wakeLace = wakeLaceA.mul(0.62).add(wakeLaceB.mul(0.38));
-    const wakeShape = smoothstep(float(0.32), float(0.82), wakeLace.mul(0.62).add(wakeBand.mul(0.62)));
-    const wake = wakeShape.mul(contactOn)
-        .mul(clamp(vlen.div(float(1.1)), float(0.0), float(1.0)))
-        .mul(float(WAKE_GAIN));
+    const wakeSpeed = clamp(vlen.div(float(1.1)), float(0.0), float(1.0));
+    const wake = qualityProfile.tier === 'low' ? float(0) : Fn(() => {
+        const foam = float(0).toVar();
+        const reach = Math.hypot(Math.max(WAKE_L, WAKE_LEAD), WAKE_W * 2.05);
+        If(contactOn.notEqual(0).and(wakeSpeed.notEqual(0)).and(cdist.lessThan(reach)), () => {
+            const vdir = vel2.div(max(vlen, float(1e-3)));
+            const crel = positionWorld.xz.sub(vec2(cpos.x, cpos.y));
+            const along = dot(crel, vdir);          // + = 前方（还没走到），- = 身后
+            const across = abs(dot(crel, vec2(vdir.y.mul(-1.0), vdir.x)));
+            const backDist = max(along.mul(-1.0), float(0.0));
+            const foreDist = max(along, float(0.0));
+            /* 只画在**身后**（`along < 0`），并把长度按速度缩放：慢慢走尾迹短。 */
+            const wakeLen = float(WAKE_L).mul(clamp(vlen.div(float(2.2)), float(0.25), float(1.0)));
+            const wakeBack = float(1.0).sub(smoothstep(float(0.0), wakeLen, backDist));
+            /* ★ t1 前向截断：`foreDist > WAKE_LEAD` 立刻归零 ⇒ 白条不再长到人之前。 */
+            const wakeFore = float(1.0).sub(smoothstep(float(0.0), float(WAKE_LEAD), foreDist));
+            const wakeBehind = wakeBack.mul(wakeFore);
+            const wakeSide = float(1.0).sub(smoothstep(float(0.0), float(WAKE_W), across));
+            /* 越靠近身后中心越亮，往外张成一个 V：横向容差随**身后**距离变宽。 */
+            const wakeSpread = float(WAKE_W).mul(float(0.55).add(backDist.div(wakeLen).mul(1.5)));
+            const wakeV = float(1.0).sub(smoothstep(float(0.0), wakeSpread, across));
+            const wakeBand = wakeBehind.mul(wakeSide.mul(0.35).add(wakeV.mul(0.65)));
+            /* ★ t1：单频 lace → 双频（1.5 / 6.7 周期），阈值 0.32~0.82
+               ⇒ 连续亮条变「一串碎沫 + 短 V」，不再是一条实线（0.36/0.86 实测过一轮，
+               速度 1.09 m/s 时尾迹整体掉到看不出，属过度矫正）。 */
+            const wakeLaceA = laceNoise(sampleXZ.mul(float(1.5)).add(vec2(t.mul(0.11), t.mul(-0.09))))
+                .mul(0.5).add(0.5);
+            const wakeLaceB = laceNoise(sampleXZ.mul(float(6.7)).add(vec2(t.mul(-0.17), t.mul(0.21))))
+                .mul(0.5).add(0.5);
+            const wakeLace = wakeLaceA.mul(0.62).add(wakeLaceB.mul(0.38));
+            const wakeShape = smoothstep(float(0.32), float(0.82), wakeLace.mul(0.62).add(wakeBand.mul(0.62)));
+            // 噪声只打碎尾迹，不能单独生成白点，否则会在整张水面铺满碎沫。
+            foam.assign(wakeShape.mul(wakeBand).mul(contactOn).mul(wakeSpeed).mul(float(WAKE_GAIN)));
+        });
+        return foam;
+    })();
 
     const N = normalize(vec3(tiltAll.x, float(1.0), tiltAll.z));
     const V = normalize(cameraPosition.sub(positionWorld));
@@ -477,7 +496,7 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
        真实水面的月光高光是被波浪打碎的星点/窄长条 ⇒ 靠高次幂 + 法线抖动，不靠低次幂铺满。
        收窄：宽瓣 22 → 90（增益 0.85 → 0.70），窄瓣 120 → 420（增益 2.2 → 1.6）。 */
     const glintWide = rv.pow(float(90.0)).mul(float(0.70));
-    const glintSharp = rv.pow(float(420.0)).mul(float(1.6));
+    const glintSharp = qualityProfile.tier === 'low' ? float(0) : rv.pow(float(420.0)).mul(float(1.6));
     const glint = glintWide.add(glintSharp)
         .mul(fres.sqrt())
         .mul(float(GLINT_GAIN))
@@ -511,7 +530,9 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
        于是沿水面拉出一条**被波浪打碎的长条**，而不是一块均匀亮斑。 */
     const moonDot = max(dot(Rdir, L), float(0.0));
     const moonImg = uSunColor.mul(moonDot.pow(float(90.0)).mul(float(1.35)));
-    const reflTerm = skyEnv.add(moonImg).mul(Fres).mul(float(REFL_GAIN));
+    // 用真实昼夜天光与反射方向合成伪反射，不另做离屏渲染。
+    const dayEnv = mix(uSkyHorizon, uSkyTop, rUp).mul(0.34);
+    const reflTerm = mix(skyEnv, dayEnv, uSkyBlend).add(moonImg).mul(Fres).mul(float(REFL_GAIN));
 
     /* ── ④ 岸边泡沫：内外两条水线各一条**窄且会被打碎**的带 ─────────────────
      *  ⚠️⚠️ 第一版把噪声频率开到 `FOAM_TILE 3.4`（周期 ≈0.3 m）—— 环带只有 7.5 m 宽、
@@ -539,9 +560,6 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
      *  泡沫颜色也从 `C_FOAM`（#cfe6f2，接近纯白）降到 0.62 混合，避免 ACES + Bloom
      *  再把白条推亮。
      */
-    const foamInner = float(1.0).sub(smoothstep(float(0.0), float(FOAM_W), r.sub(float(POND_R_IN))));
-    const foamOuter = float(1.0).sub(smoothstep(float(0.0), float(FOAM_W), float(POND_R_OUT).sub(r)));
-    const foamBand = max(foamInner, foamOuter);
     /* ⚠️ 2026-10-22（t17，修 t16 的 F2）：**噪声周期必须小于岸带宽度**。
         旧 `FOAM_TILE 1.15` ⇒ 周期 0.87 m，而岸带半宽只有 0.28 m，带内连半个周期都没有，
         `lace` 退化成常数 ⇒ 输出是一条沿带均匀的平滑渐变（t16 实测带内高通 std 仅 0.22、
@@ -549,45 +567,56 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
         现在 12.0 ⇒ 周期 ≈0.083 m，带内约 3.4 格；再叠一层 3.1 的粗倍频做块状分组：
         单倍频高频只是砂纸，两倍频才有"团 + 碎"的层次。两层的流速与相位都不同，
         避免两层在同一处同步成规则纹。 */
-    const lace = laceNoise(positionWorld.xz.mul(float(FOAM_TILE)).add(vec2(t.mul(0.045), t.mul(-0.038))))
-        .mul(0.5).add(0.5);
-    const laceCoarse = laceNoise(positionWorld.xz.mul(float(1.5)).add(vec2(t.mul(-0.031), t.mul(0.026))))
-        .mul(0.5).add(0.5);
-    /* ⚠️ 2026-10-22（t17 第三段）：**先阈值纹理，再乘带权重**。
-        上一版是 `smoothstep(0.80,1.10, lace*0.85 + coarse*0.22 + foamBand*0.45)`：
-        带心 `foamBand=1` 已垫 0.45，噪声只需再多 0.35 就过阈值 ⇒ 覆盖率过高，
-        3× 目视是满屏雪花点。现在纹理项单独判：`lace*0.62 + coarse*0.38` 均值 0.5，
-        门槛 [0.58, 0.92] ⇒ 带心约 40% 面积有沫、且大部分是半透 ⇒ **团之间透水**；
-        带权重后乘 ⇒ 外缘自然稀疏，不需要再靠 `foamBand` 进阈值。 */
-    const foamTex = smoothstep(
-        float(0.46), float(0.88),
-        lace.mul(0.62).add(laceCoarse.mul(0.38)),
-    );
-    /* ⚠️ 2026-10-22（t17 第五段）：**岸线必须有，碎沫交给噪声**。
-        上一版整条岸带全靠 `foamTex` 过阈值决定有没有沫 ⇒ 带只 0.22 m 宽、噪声周期 0.2 m，
-        任何阈值都只能二选一：要么几乎没有（实测带内三通道>120 = 0.12%），要么满屏雪花。
-        拆成两项：`foamLine` 是距水线 0.6~7.5 cm 的确定亮线（与噪声无关），
-        `foamLace` 是衰减半径 0.30 m 的噪声碎沫。两者取 max，既有连续的湿岸线，又有团块与洞。 */
-    const dEdgeW = min(r.sub(float(POND_R_IN)), float(POND_R_OUT).sub(r));
+    // 实际水位比平地低 2cm；新湖槽边 0.7m 过渡，水线在几何边界内约 0.11m。
+    const dEdgeW = min(r.sub(float(POND_R_IN)), float(POND_R_OUT).sub(r)).sub(LAKE_ON ? 0.11 : 0);
     /* 硬门：水面之内才允许有泡沫。泡沫不乘 `mask`（见下方 op 注释），
        不设这道门 `dEdge` 会被钳到 0，pad 区整片变白。 */
     const inWater = smoothstep(float(-0.015), float(0.015), dEdgeW);
     const dEdge = max(dEdgeW, float(0.0));
-    /* ⚠️ 2026-10-22（t17 第六段）：噪声同时扰动**线宽**与**浓度**。
-        上一版 `1 - smoothstep(0.006, 0.075, dEdge)` 是纯几何线：宽度恒定、亮度恒定，
-        沿整段弧一模一样 ⇒ 1:1 目视读作「描边」。现在下界 0.4~2.6 cm、上界 5.2~10.7 cm
-        随 `lace` 起伏（边缘毛糙），浓度 `0.42 + foamTex*0.58`（保底 0.42 ⇒ 岸线仍连续）。 */
-    const foamLine = float(1.0).sub(smoothstep(
-        float(0.004).add(lace.mul(0.022)),
-        float(0.052).add(lace.mul(0.055)),
-        dEdge,
-    ))
-        .mul(float(0.42).add(foamTex.mul(0.58)))
-        .mul(inWater);
-    const foamLace = foamTex
-        .mul(float(1.0).sub(smoothstep(float(0.030), float(0.300), dEdge)))
-        .mul(inWater);
-    const foamShape = max(foamLine.mul(0.80), foamLace.mul(0.55));
+    const foamReach = Math.max(0.12, FOAM_W + 0.08);
+    const foamShape = Fn(() => {
+        const foam = float(0).toVar();
+        // Jitter 2 bounds the center-cell Worley distance squared by 6.75.
+        // Three Perlin octaves are bounded by 3.5. Thus mapped lace is at
+        // most 3.6 and the foam line ends before the 0.30 m lace fade.
+        If(dEdgeW.greaterThan(-0.015).and(dEdgeW.lessThan(foamReach)), () => {
+            const lace = laceNoise(sampleXZ.mul(float(FOAM_TILE)).add(vec2(t.mul(0.045), t.mul(-0.038))))
+                .mul(0.5).add(0.5);
+            const laceCoarse = qualityProfile.tier === 'low' ? lace : laceNoise(sampleXZ.mul(float(1.5)).add(vec2(t.mul(-0.031), t.mul(0.026))))
+                .mul(0.5).add(0.5);
+            /* ⚠️ 2026-10-22（t17 第三段）：**先阈值纹理，再乘带权重**。
+                上一版是 `smoothstep(0.80,1.10, lace*0.85 + coarse*0.22 + foamBand*0.45)`：
+                带心 `foamBand=1` 已垫 0.45，噪声只需再多 0.35 就过阈值 ⇒ 覆盖率过高，
+                3× 目视是满屏雪花点。现在纹理项单独判：`lace*0.62 + coarse*0.38` 均值 0.5，
+                门槛 [0.58, 0.92] ⇒ 带心约 40% 面积有沫、且大部分是半透 ⇒ **团之间透水**；
+                带权重后乘 ⇒ 外缘自然稀疏，不需要再靠 `foamBand` 进阈值。 */
+            const foamTex = smoothstep(
+                float(0.46), float(0.88),
+                lace.mul(0.62).add(laceCoarse.mul(0.38)),
+            );
+            /* ⚠️ 2026-10-22（t17 第五段）：**岸线必须有，碎沫交给噪声**。
+                上一版整条岸带全靠 `foamTex` 过阈值决定有没有沫 ⇒ 带只 0.22 m 宽、噪声周期 0.2 m，
+                任何阈值都只能二选一：要么几乎没有（实测带内三通道>120 = 0.12%），要么满屏雪花。
+                拆成两项：`foamLine` 是距水线 0.6~7.5 cm 的确定亮线（与噪声无关），
+                `foamLace` 是衰减半径 0.30 m 的噪声碎沫。两者取 max，既有连续的湿岸线，又有团块与洞。 */
+            /* ⚠️ 2026-10-22（t17 第六段）：噪声同时扰动**线宽**与**浓度**。
+                上一版 `1 - smoothstep(0.006, 0.075, dEdge)` 是纯几何线：宽度恒定、亮度恒定，
+                沿整段弧一模一样 ⇒ 1:1 目视读作「描边」。现在下界 0.4~2.6 cm、上界 5.2~10.7 cm
+                随 `lace` 起伏（边缘毛糙），浓度 `0.42 + foamTex*0.58`（保底 0.42 ⇒ 岸线仍连续）。 */
+            const foamLine = float(1.0).sub(smoothstep(
+                float(0.004).add(lace.mul(0.022)),
+                float(0.052).add(lace.mul(0.055)),
+                dEdge,
+            ))
+                .mul(float(0.42).add(foamTex.mul(0.58)))
+                .mul(inWater);
+            const foamLace = foamTex
+                .mul(float(1.0).sub(smoothstep(float(0.030), float(foamReach), dEdge)))
+                .mul(inWater);
+            foam.assign(max(foamLine.mul(0.80), foamLace.mul(0.55)));
+        });
+        return foam;
+    })();
     /* ⚠️ 2026-10-22（t17 第二段，修 t16 F1）：**覆盖度与强度分成两个量**。
         `foam` 含 `FOAM_STRENGTH(0.34)`，覆盖度拉满也只有 0.34；外缘 `mask→0` 时
         `op = foam*0.62 = 0.21` ⇒ 79% 透出深色岩砂 ⇒ 外岸带读作"没有"（t16 实测
@@ -597,22 +626,24 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
        距离权重已经并入 `foamShape`（foamLine/foamLace 各自按 dEdge 衰减），
        再乘一次 `foamBand` 会把两个衰减叠起来，等于把泡沫又压回看不见。 */
     const foamA = foamShape.mul(float(FOAM_STRENGTH));
-    const foam = foamA;   // 强度已并入 foamA，不要再乘一次（否则被平方）
 
     /* ── ⑤ 合成 ───────────────────────────────────────────────────────────── */
-    const body = mix(
+    const nightBody = mix(
         vec3(C_SHALLOW.r, C_SHALLOW.g, C_SHALLOW.b),
         vec3(C_DEEP.r, C_DEEP.g, C_DEEP.b),
         depthT,
     );
-    /* 环境光下限：夜里也要能看出「这是液体」。`uStarIntensity` 越低（越接近白天）越亮。
+    // 月区 uStarIntensity 即使白天也可为 1，昼夜权重必须读实际太阳高度驱动的 uSkyBlend。
+    const dayBody = mix(vec3(0.022, 0.218, 0.34), vec3(0.006, 0.081, 0.196), depthT);
+    const body = mix(nightBody, dayBody, uSkyBlend);
+    /* 环境光下限：夜里也要能看出「这是液体」。
        2026-10-22：整体乘 1/3 并更偏蓝 —— 这一项是**平铺整片**的加法，
        原来 0.020/0.035/0.070 在夜间（`uStarIntensity≈1` ⇒ 系数 0.35）也有 0.007/0.012/0.025，
        加上底色本身的 B 分量后 R 与 B 的比值被压不下去。
        ── 第二轮：0.013/0.028/0.066（≈上一版的 2.2×）。俯视时 B≈90 在 ACES 后不到 7 尼特，
        整片水读作「黑洞」；抬高**只抬三通道等比的暗部地板**，不改色相，B/R 仍远大于 2。 */
     const amb = vec3(0.013, 0.028, 0.066)
-        .mul(float(0.35).add(float(1.0).sub(uStarIntensity).mul(0.65)));
+        .mul(float(0.35).add(uSkyBlend.mul(0.65)));
 
     const water = body.mul(0.92)
         .add(amb)
@@ -624,8 +655,8 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
         /* ⚠️ 2026-10-22（t17，修 t16 的 F1）：0.62 → 0.92。外缘 `mask→0`，泡沫没有水色垫底，
            它必须自己把水线画出来。 */
         .add(vec3(C_FOAM.r, C_FOAM.g, C_FOAM.b).mul(foamA.mul(0.85)))
-        /* ★ t1：同心涟漪的泡沫色 0.20 → 0.10（强度减半口径；半径/带宽同步收窄见上）。 */
-        .add(vec3(C_FOAM.r, C_FOAM.g, C_FOAM.b).mul(ring.mul(0.10)))
+        // 细环已在水纹函数内按寿命与像素覆盖衰减，不再按旧宽波二次压暗。
+        .add(vec3(C_FOAM.r, C_FOAM.g, C_FOAM.b).mul(ring.mul(0.48)))
         /* ★ 反馈3：脚踝白沫与尾迹用**同一个泡沫色**，但强度单独给 —— 它们是「接触证据」，
            比岸边泡沫更该在夜里看得见（岸边泡沫只在水线，人站在水中间时完全没有参考）。 */
         /* t19：0.50 → 0.95。换成乘性包络后接触区覆盖面积明显变小（噪声会打洞），
@@ -647,26 +678,36 @@ function buildMaterial(): THREE.MeshBasicNodeMaterial {
         .add(ring.mul(0.02))
         .add(contact.mul(0.70))
         .add(wake.mul(0.26));
-    m.opacityNode = min(op.mul(float(WOP)), float(0.97));
+    m.opacityNode = min(op.mul(float(WOP)), float(0.97)).mul(uLakeFade);
 
     return m;
 }
 
 /* ── 3. 组件 ─────────────────────────────────────────────────────────────── */
 
-export function CraterWater(): JSX.Element | null {
+function enableWaterFrustum(this: THREE.Mesh): void {
+    // After the one loading-frame submission, restore the normal culling path.
+    this.frustumCulled = true;
+}
+
+function LakeSurface() {
     const ref = useRef<THREE.Mesh>(null);
-    /* 与其它子系统同一套可见半径：锚点 = 坑心，60 m 回望时整块水不提交。 */
-    useVisGate(ref, POND_CX, POND_CZ);
+    const geo = useMemo(buildSurface, []);
+    const mat = useMemo(buildMaterial, []);
+    const intersectsWater = useMemo(() => createLakeFrustum(
+        geo.boundingBox!.min.y - WAVE_BOUND, geo.boundingBox!.max.y + WAVE_BOUND,
+    ), [geo]);
 
-    const geo = useMemo(() => (WATER_ON ? buildSurface() : null), []);
-    const mat = useMemo(() => (WATER_ON ? buildMaterial() : null), []);
-
-    useFrame((state) => {
-        tickWaterTime(state.clock.elapsedTime);
+    useFrame(({ camera, clock }) => {
+        const mesh = ref.current;
+        if (!mesh) return;
+        const dist = alignLake(mesh, camera);
+        uLakeFade.value = lakeFade(dist, RAIL_ON && camera.far===VISTA_CLIP);
+        const warm = WATER_FRUSTUM_CULL && !mesh.frustumCulled && (RAIL_ON || dist < POND_R_OUT + 70);
+        mesh.visible = warm || (uLakeFade.value > 0 && (!WATER_FRUSTUM_CULL || intersectsWater(camera)));
+        if (mesh.visible) tickWaterTime(clock.elapsedTime);
     });
 
-    if (!WATER_ON || !geo || !mat) return null;
     return (
         <mesh
             ref={ref}
@@ -675,9 +716,17 @@ export function CraterWater(): JSX.Element | null {
             material={mat}
             position={[POND_CX, 0, POND_CZ]}
             frustumCulled={false}
+            onAfterRender={WATER_FRUSTUM_CULL ? enableWaterFrustum : undefined}
             renderOrder={2}
         />
     );
+}
+
+export function CraterWater() {
+    return <>
+        {(LAKE_ON || RAIL_ON) && <LakeGround />}
+        {WATER_ON && <LakeSurface />}
+    </>;
 }
 
 /* 无头探针：几何/材质是否真的建出来了（`?craterwater=0` 时是 false）。 */
@@ -697,9 +746,11 @@ if (typeof window !== 'undefined') {
         /* 新版外观参数（便于无头 A/B 时核对用的是哪一组） */
         normalStrength: NORMAL_STRENGTH,
         normalTile: NORMAL_TILE,
-        normalLayers: 4,
+        normalLayers: NORMAL_LAYERS,
+        tier: qualityProfile.tier,
+        fade: uLakeFade.value,
         fineTile: FINE_TILE,
-        fineWeight: FINE_WEIGHT,
+        fineWeight: qualityProfile.tier === 'low' ? 0 : FINE_WEIGHT,
         glintGain: GLINT_GAIN,
         foamStrength: FOAM_STRENGTH,
         foamW: FOAM_W,
@@ -710,11 +761,3 @@ if (typeof window !== 'undefined') {
         deep: '#' + C_DEEP.getHexString(),
     });
 }
-
-
-
-
-
-
-
-

@@ -156,4 +156,5 @@ export const selectFreezeLook = (s: GameState): boolean =>
  * 界面（点完松手接着走）。若把 ALT 也算进来，按 ALT 的那一刻人就钉住了，
  * 与上一版行为不一致。
  */
-export const selectMoveFrozen = (s: GameState): boolean => s.pointerHolds.length > 0;
+// 车内释放鼠标给驾驶菜单；行走输入由过道碰撞接管，其余弹窗照常冻结。
+export const selectMoveFrozen = (s: GameState): boolean => s.pointerHolds.some(who=>who!=='rail');

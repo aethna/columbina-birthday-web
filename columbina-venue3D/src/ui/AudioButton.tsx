@@ -2,8 +2,6 @@
 
 import { useEffect } from 'react';
 import { useGameStore } from '../core/store/gameStore';
-import { WebGPUCanvas } from '@core';
-import { DistortedCircle } from '@core';
 import { Bgm } from '@core';
 import { useShortcut } from '@core/hooks/useShortcut';
 
@@ -11,14 +9,16 @@ const tracks = [
     { id: 'grass_field', url: '/audio/grass_field.mp3', volume: 1.5 },
     { id: 'noise', url: '/audio/noise.m4a', volume: 0.1}
 ]
-export default function AudioButton() {
+export function Soundtrack() {
     const listener = useGameStore(s => s.audioListener);
+    const active = useGameStore(s => s.isSoundOn);
+    return <Bgm listener={listener} active={active} tracks={tracks} />;
+}
+
+export default function AudioButton() {
     const isGameStarted = useGameStore((state) => state.isGameStarted);
     const isSoundOn = useGameStore((state) => state.isSoundOn);
     const setIsSoundOn = useGameStore((state) => state.setIsSoundOn);
-
-    const radius = 10;
-    const size = 45;
 
     useEffect(() => {
         if (isGameStarted) {
@@ -38,39 +38,11 @@ export default function AudioButton() {
     });
 
     return (
-        <WebGPUCanvas
-            width={size}
-            height={size}
-            style={{ position: 'fixed', bottom: 0, right: 0, zIndex: 20 }}
-        >
-            {/* Interaction Layer (Invisible Hitbox) */}
-            <mesh
-                onClick={() => setIsSoundOn(!isSoundOn)}
-                onPointerOver={() => {
-                    document.body.style.cursor = 'pointer';
-                }}
-                onPointerOut={() => {
-                    document.body.style.cursor = 'auto';
-                }}
-                visible={false} // Invisible but captures events
-            >
-                <circleGeometry args={[radius * 1.2, 32]} />
-                <meshBasicMaterial />
-            </mesh>
-
-            <Bgm listener={listener} active={isSoundOn} tracks={tracks} />
-
-            {/* Visual Layer */}
-            <group>
-                {[12.35, 0.58, 3.67].map((seed, i) => (
-                    <DistortedCircle
-                        key={i}
-                        radius={radius}
-                        distortionStrength={isSoundOn ? 1 : 0}
-                        seed={seed}
-                    />
-                ))}
-            </group>
-        </WebGPUCanvas>
+        <button type="button" aria-label="背景音乐" aria-pressed={isSoundOn} title="背景音乐 · B"
+            onClick={e=>{setIsSoundOn(!isSoundOn); e.currentTarget.blur();}}
+            style={{position:'fixed', bottom:10, right:10, width:36, height:36, zIndex:20,
+                cursor:'pointer',pointerEvents:'auto',border:'1px solid #ffefc58c',borderRadius:'50%',
+                background:'#1015269c',color:'#ffefc5',fontSize:20,opacity:isSoundOn?1:.6,
+                textDecoration:isSoundOn?'none':'line-through'}}>♫</button>
     );
 }

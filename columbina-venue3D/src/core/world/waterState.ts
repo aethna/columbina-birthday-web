@@ -1,34 +1,19 @@
 /* ══════════════════════════════════════════════════════════════════════════════
- * 月坑浅水 · 唯一真值（state + 几何函数）
- *
- * 用户 m02364 任务5：「原喇叭花部分改成浅水（高度最高到哥伦比娅膝盖）。
- *   并加入人物模型和水体碰撞（即人物走过去会掀起波浪）。」
- *
- * 这个模块是水体的**唯一真值**：环带半径、深度、水面高度、涉水阻尼、
- * 涟漪状态全在这里，材质与角色都只读它 —— 不要再在别处写第二份常数。
- *
- * ── 水面高度（`SURFACE_MODE`）──────────────────────────────────────────────
- * 坑是**碗形**：任何水平面都会把飞船泡进去、或与坑壁穿插。
- * 所以缺省 `SURFACE_MODE = 'sheet'` ⇒ 水面**贴地形抬升**：
- *      waterY(x,z) = worldHeightCPU(x,z) + pondDepthAt(x,z)
- * 坑底被 task-19 抬到 ~-2.45 m、`r ≤ 15` 变平台之后，这条式子自动跟着走 ——
- * **绝对不要**在这里写死任何高度常数（坑底、坑缘随时会被改）。
- * 若用户改成「平面 + 环形水槽」（`'plane'`），把 `SURFACE_MODE` 切过去即可：
- * 那时水面取 `planeY`（= 环带内 `worldHeightCPU` 的最高点 + 深度），
- * 几何构建处（`components/water/CraterWater.tsx`）已经按两种模式分支。
- *
- * ── 与其它模块的边界（硬约束）──────────────────────────────────────────────
- * · 不改 `MoonShip.tsx` / `WingShipApi.tsx` 的落点与姿态：水面只是**画在**
- *   地形上方的薄片，碰撞、落位、`__dshProbe(0,-196)` 全都逐字不变。
- * · 不改 `worldRegions.ts` / `worldHeight.ts` / `Terrain.tsx`（task-19 的 scope）：
- *   这里只**读** `worldHeightCPU` 与 `CRATERS`，以及可选的 `POND_*` 常量。
+ * 月湖水位、浸没与涟漪。尺寸/槽底由 worldRegions 统一给出。
+ * 先判环形边界再算水深，不能仅按水位淹掉低于水平面的中心花岛。
+ * ?lake=0 回原浅水环；?watermode=sheet 保留旧贴地测试。
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 import * as THREE from 'three/webgpu';
-import { uniform } from 'three/tsl';
+import { abs, float, Fn, fract, fwidth, If, max, min, smoothstep, uniform } from 'three/tsl';
 import { QNUM, QSTR } from '../utils/query';
-import * as WR from '../worldRegions';
-import { CRATERS, worldHeightCPU } from '../worldRegions';
+import { tdiff, tdiffZ } from '../worldWrap';
+import { coastAt, SEA_Y, seaBed } from './coasts';
+import {
+    CRATERS, CRATER_FLAT_ON, LAKE_ON, POND_DEPTH_MAX, POND_FLAT_Y, POND_R_IN, POND_R_OUT,
+    POND_TRENCH_D, isPondZone, pondRingShape, worldHeightCPU,
+} from '../worldRegions';
+export { POND_DEPTH_MAX, POND_R_IN, POND_R_OUT };
 
 /* ── 0. 常量 ─────────────────────────────────────────────────────────────── */
 
@@ -39,18 +24,8 @@ export const WATER_ON = QNUM('craterwater', 1)! > 0;
 export const POND_CX = CRATERS[0].x;
 export const POND_CZ = CRATERS[0].z;
 
-/** 从 `worldRegions.ts` 里取 `POND_*`（task-19 落盘后会变成真值），没落盘就用卡片默认值。 */
-const numOr = (key: string, dflt: number): number => {
-    const v = (WR as unknown as Record<string, unknown>)[key];
-    return typeof v === 'number' && Number.isFinite(v) ? v : dflt;
-};
-
-/** 环带内缘 / 外缘（米，相对坑心）。task-25 起 = 坑缘外的平地环槽（25.5 ~ 33）。 */
-export const POND_R_IN = numOr('POND_R_IN', 15.0);
-export const POND_R_OUT = numOr('POND_R_OUT', 21.5);
-/** 水面高出地形的量（= 水深）。0.30 m，硬上限 0.42 m = 身高 1.379 m 的膝盖。 */
-export const POND_DEPTH = numOr('POND_DEPTH', 0.30);
-export const POND_DEPTH_MAX = numOr('POND_DEPTH_MAX', 0.42);
+/** 浅滩目标深度；实际水深走 pondDepthAt。 */
+export const POND_DEPTH = POND_TRENCH_D - 0.02;
 /** 内外缘的过渡带宽度（米）：`?waterfade=`（0 = 硬边，1.0 = 缺省，2 = 更柔）。 */
 export const EDGE_FADE = QNUM('waterfade', 1.0)!;
 
@@ -137,7 +112,7 @@ export const PACE_SINK = QNUM('watersink', 0.045)!;
  *  ⚠️ 2026-10-22 第三轮（t1）：2.6 → 1.8。用户截图里那圈「横跨画面的同心巨环」
  *  就是这个半径：人站在水里时最外环直径 5.2 m，比人高 3 倍。
  *  收到 1.8 m 后最外环直径 3.6 m，仍明显小于水环宽度（25.5~33 ⇒ 7.5 m 宽）。
- *  配套：`CraterWater.tsx` 里环带宽 0.22~0.42 → 0.13~0.26，泡沫 alpha 减半。 */
+ *  主波和内侧回波共用水面半径，不按运动方向扭曲。 */
 export const RIPPLE_COUNT = 3;
 export const RIPPLE_MAX_R = QNUM('rippler', 1.8)!;
 export const RIPPLE_SPEED = QNUM('ripplespd', 0.55)!;
@@ -166,7 +141,7 @@ const smooth01 = (v: number): number => {
 
 /** 到坑心的水平距离。 */
 export function pondRadiusAt(x: number, z: number): number {
-    return Math.hypot(x - POND_CX, z - POND_CZ);
+    return Math.hypot(tdiff(x, POND_CX), tdiffZ(z, POND_CZ));
 }
 
 /**
@@ -176,22 +151,27 @@ export function pondRadiusAt(x: number, z: number): number {
 export function pondMaskAt(x: number, z: number): number {
     const r = pondRadiusAt(x, z);
     const edge = Math.max(1e-3, EDGE_FADE);
-    const inn = smooth01((r - (POND_R_IN - edge)) / edge);
+    const inn = smooth01((r - (LAKE_ON ? POND_R_IN : POND_R_IN - edge)) / edge);
     const out = 1 - smooth01((r - (POND_R_OUT - edge)) / edge);
     return clamp01(inn * out);
 }
 
 /** 是否在水里（`margin` 是宽容带，给「刚踩到水边」用）。 */
 export function inPond(x: number, z: number, margin = 0): boolean {
-    if (!WATER_ON) return false;
-    const r = pondRadiusAt(x, z);
-    return r >= POND_R_IN - margin && r <= POND_R_OUT + margin;
+    const sea=coastAt(x,z);
+    if(sea)return seaBed(sea,x,z)<SEA_Y;
+    return WATER_ON && isPondZone(x, z, margin) && (margin > 0 || pondDepthAt(x, z) > 0);
 }
 
-/** 该点的水深（米）。受 `POND_DEPTH_MAX` 硬上限约束。
- *  `'plane'` 模式：水深 = 水平水面 − 地形（负值 = 地面露出水面，钳成 0）。 */
+/** 水深（米）。湖内地形的拍平权重恒为 1，直接算槽底，不再为速度、碰撞等反复跑 FBM。
+ *  物理量不乘美术用的透明度；旧环的岸边渐变语义保留。 */
 export function pondDepthAt(x: number, z: number): number {
+    const sea=coastAt(x,z);
+    if(sea)return Math.max(0,SEA_Y-seaBed(sea,x,z));
+    if (!WATER_ON) return 0;
+    if (LAKE_ON && !isPondZone(x, z)) return 0;
     if (SURFACE_MODE === 'plane') {
+        if (LAKE_ON && CRATER_FLAT_ON) return Math.max(0, pondWaterY() - pondRingShape(x, z, POND_FLAT_Y));
         const d = (pondWaterY() - worldHeightCPU(x, z)) * pondMaskAt(x, z);
         return d > 0 ? d : 0;
     }
@@ -207,14 +187,15 @@ export function pondDepthAt(x: number, z: number): number {
  * ⚠️ 唯一真值在这里，`MmdCharacter.tsx` 只读不算，避免第二份公式。
  */
 export function waterPaceAt(x: number, z: number): number {
-    if (!WATER_ON || PACE_DEPTH_REF <= 0) return WATER_PACE;
+    if (!WATER_ON && !coastAt(x,z)) return 1;
+    if (PACE_DEPTH_REF <= 0) return inPond(x, z) ? WATER_PACE : 1;
     const t = clamp01(pondDepthAt(x, z) / PACE_DEPTH_REF);
     return 1 - (1 - WATER_PACE) * t;
 }
 
 /** 该点的**垂直沉降量**（米，负值 = 往下）。同样只按脚点水深插值。 */
 export function waterSinkAt(x: number, z: number): number {
-    if (!WATER_ON || PACE_DEPTH_REF <= 0) return 0;
+    if (PACE_DEPTH_REF <= 0) return 0;
     return -PACE_SINK * clamp01(pondDepthAt(x, z) / PACE_DEPTH_REF);
 }
 
@@ -224,6 +205,7 @@ export function waterSinkAt(x: number, z: number): number {
  * ⚠️ 不要在这里写死坑底高度 —— 一律从 `worldHeightCPU` 现算（或读 `POND_WATER_Y`）。
  */
 export function waterYAt(x: number, z: number): number {
+    if (coastAt(x,z)) return SEA_Y;
     if (SURFACE_MODE === 'plane') return pondWaterY();
     const ground = worldHeightCPU(x, z);
     const depth = Math.min(POND_DEPTH, POND_DEPTH_MAX) * pondMaskAt(x, z);
@@ -239,6 +221,42 @@ export const uWaterTime = uniform(0);
  * ⚠️ 涟漪**跟着人走**（中心就是这个位置），不是留在原地。
  */
 export const uWaterPlayer = uniform(new THREE.Vector4(POND_CX, POND_CZ, 0, 0));
+
+const SKIP_EMPTY_RIPPLES = QNUM('waterrippleskip', 1) !== 0;
+type Scalar = THREE.Node<'float'>;
+
+/** 两片海与月湖共用。pixel 为一个屏幕像素投在水面径向上的宽度（米）。 */
+export function rippleProfile(radius: Scalar, time: Scalar, pixel: Scalar) {
+    let sum = float(0);
+    for (let i = 0; i < RIPPLE_COUNT; i++) {
+        const age = fract(time.mul(RIPPLE_SPEED).add(i / RIPPLE_COUNT));
+        const front = age.mul(RIPPLE_MAX_R);
+        const crest = (r: Scalar, width: Scalar) => {
+            const span = max(pixel, width);
+            return smoothstep(0, span, abs(radius.sub(r))).oneMinus().mul(width.div(span));
+        };
+        const width = age.mul(.016).add(.023);
+        const primary = crest(front, width);
+        const echo = crest(front.mul(.79), width.mul(.72));
+        const strength = smoothstep(.035, .15, front).mul(age.oneMinus()).mul(.36);
+        sum = sum.add(primary.add(echo.mul(.42)).mul(strength));
+    }
+    return min(sum, 1);
+}
+
+export function rippleMask(radius: Scalar, time: Scalar) {
+    return Fn(() => {
+        // WGSL 的屏幕导数必须置于按片元距离分支之前。
+        const pixel = fwidth(radius).min(.06).toVar();
+        const sample = () => rippleProfile(radius, time, pixel).mul(uWaterPlayer.w);
+        if (!SKIP_EMPTY_RIPPLES) return sample();
+        const mask = float(0).toVar();
+        If(uWaterPlayer.w.notEqual(0).and(radius.lessThanEqual(RIPPLE_MAX_R + .06)), () => {
+            mask.assign(sample());
+        });
+        return mask;
+    })();
+}
 
 /**
  * 玩家**水平速度**（世界 m/s，vec2）。接触泡沫与尾迹要朝**运动方向**拖长，
@@ -265,9 +283,20 @@ let lastZ = POND_CZ;
  * 角色每帧喂进来的涉水状态（`MmdCharacter` 的 `useFrame` 只加这一行，不改既有分支）。
  * 在岸上时 `rippleStrength` 按 `RIPPLE_FADE_SEC` 线性衰减到 0 ⇒ 「停下 1.5 s 内收干净」。
  */
-export function setPlayerWaterState(x: number, z: number, speed: number, delta: number): void {
+export function setPlayerWaterState(x: number, z: number, speed: number, delta: number, contact = true, teleport = false): void {
     const d = Number.isFinite(delta) && delta > 0 ? delta : 1 / 60;
-    const wet = inPond(x, z, 0.5);
+    const depth = contact ? pondDepthAt(x, z) : 0;
+    const wet = depth > 0;
+    if (teleport || !contact || (!WATER_ON && !wet)) {
+        lastX = x;
+        lastZ = z;
+        lastInWater = wet;
+        rippleStrength = 0;
+        uWaterVel.value.set(0, 0);
+        uWaterPlayer.value.set(x, z, 0, 0);
+        uWaterContact.value.set(x, z, wet ? 1 : 0, depth);
+        return;
+    }
     /* ★★ 2026-10-21 用户反馈3 修复：原来只要 `wet` 为真就
          `rippleStrength = max(rippleStrength, 0.25 + speed*0.9)`
         ⇒ 哪怕站着不动，每帧也把强度**抬回 0.25**，`RIPPLE_FADE_SEC` 那条
@@ -309,7 +338,6 @@ export function setPlayerWaterState(x: number, z: number, speed: number, delta: 
 
     /* 接触状态：脚点水深。`depthWrite=false` 的水面本身没有任何接触线索，
        材质靠这一项在脚踝画一圈白沫（`?wcontact=` 可关掉做 A/B）。 */
-    const depth = wet ? pondDepthAt(x, z) : 0;
     uWaterContact.value.set(x, z, wet ? 1 : 0, depth);
 }
 

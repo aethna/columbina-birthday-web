@@ -53,12 +53,13 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
+import { rockTile } from '../../core/shaders/worldHeight';
 import { POINT_SPOTS, pointXZ } from '../../core/game/layout';
 /* ★ task-25：水环内道具抬升（岸顶露出水面）。真值全在 `core/world/waterState.ts`。 */
 import {
     POND_CX, POND_CZ, POND_R_IN, POND_R_OUT, SURFACE_MODE, WATER_ON, pondWaterY,
 } from '../../core/world/waterState';
-import { worldHeightCPU } from '../../core/worldRegions';
+import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 import { hash01 } from '../../core/venueRing';
 import { QNUM } from '../../core/utils/query';
 import { R_VIS, VISR_ON, outsideVis } from '../../core/world/visRadius';
@@ -207,6 +208,14 @@ interface Pulse {
  * （见组件里的 `useFrame`，每帧只写 4 个属性，不遍历场景）。
  */
 function makeMats(pulse: Pulse[]) {
+    // Use the primitives' UVs: projecting from above would smear the upright marker.
+    const stone = (color: number) => {
+        const m = new THREE.MeshStandardNodeMaterial({ color, roughness: 0.9, flatShading: true });
+        const { materialColor, texture, uv } = THREE.TSL;
+        const grain = texture(rockTile, uv().mul(.56)).r.sub(.575).mul(1.12).add(1);
+        m.colorNode = materialColor.rgb.mul(grain);
+        return m;
+    };
     /** 登记一份「会呼吸」的材质，顺便返回它，方便就地写进表里。 */
     const breathe = (m: THREE.MeshStandardMaterial, amp: number, speed: number) => {
         pulse.push({
@@ -235,8 +244,8 @@ function makeMats(pulse: Pulse[]) {
         water: mkMat({ color: 0x5fa8d8, emissive: 0x1b4a72, ei: 1.5, rough: 0.12, metal: 0.35, opacity: 0.66, depthWrite: true }),
         mud: mkMat({ color: 0x2c2119, rough: 0.95, flat: true }),
         /* ── 石 / 木 / 纸 ── */
-        stone: mkMat({ color: 0x8b8f96, rough: 0.9, flat: true }),
-        stoneDk: mkMat({ color: 0x4e545c, rough: 0.9, flat: true }),
+        stone: stone(0x8b8f96),
+        stoneDk: stone(0x4e545c),
         wood: mkMat({ color: 0x8a6134, rough: 0.85 }),
         woodDk: mkMat({ color: 0x5c4023, rough: 0.9 }),
         paper: mkMat({ color: 0xd9d0bf, rough: 0.95, flat: true, side: THREE.DoubleSide }),
@@ -906,11 +915,8 @@ export function CollectProps({ visible = true, picked }: {
        **逐点位**算距离（`built.insts` 是每个采集点的 mesh 数组），
        并和「采过就收起」合并成同一次 `visible` 写入 —— 两个 useFrame 抢
        `visible` 时后注册的会覆盖前一个，合并后语义才是
-       `在半径内 && 没被采走`。`?visr=0` 关判据 ⇒ 完全回到改前的 130 m 口径。
-       代价：每帧 255 次 `getWorldPosition`（≈0.03 ms），比原来多一次矩阵分解，
-       但换掉的是「整组 130 m 还在提交」这一大块过绘。 */
+       `在半径内 && 没被采走`。`?visr=0` 关判据 ⇒ 完全回到改前的 130 m 口径。 */
     const HIDE_R = VISR_ON ? R_VIS : 130;
-    const _wp = useMemo(() => new THREE.Vector3(), []);
     useFrame(({ camera, clock }) => {
         const cx = camera.position.x;
         const cz = camera.position.z;
@@ -918,8 +924,10 @@ export function CollectProps({ visible = true, picked }: {
         for (const [id, arr] of built.insts) {
             for (let i = 0; i < arr.length; i++) {
                 const o = arr[i];
-                o.getWorldPosition(_wp);
-                const near = !outsideVis(_wp.x, _wp.z, cx, cz, HIDE_R);
+                // group 在原点；单个道具只平移整周期，不复制模型，不改变点位键和地面高度。
+                const p = o.position;
+                nearestRegionCenter(cx, cz, p.x, p.z, p);
+                const near = !outsideVis(p.x, p.z, cx, cz, HIDE_R);
                 if (near) anyNear = true;
                 o.visible = near && !(picked && picked[`${id}:${i}`]);
             }

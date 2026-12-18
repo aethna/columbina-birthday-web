@@ -1,0 +1,33 @@
+.rail-fade { position:absolute; inset:0; background:black; pointer-events:none; opacity:0; transition:opacity .39s ease; z-index:84; }
+.rail-fade.dark { opacity:1; pointer-events:auto; }
+.rail-marker { position:absolute; z-index:8; left:0; top:0; pointer-events:none; color:#ffe9b3;
+    background:#0d192ce0; border:1px solid #e3c481a6; padding:4px 10px; border-radius:14px;
+    white-space:nowrap; font:500 12px/1.35 system-ui,"Microsoft YaHei",sans-serif; text-shadow:0 1px 3px #07121f; }
+.rail-marker::after { content:''; position:absolute; left:calc(50% - 4px); bottom:-8px;
+    border:4px solid transparent; border-top-color:#ffe9b3; }
+.rail-dock {
+    position:absolute; z-index:16; bottom:max(3.5%,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%);
+    width:max-content; max-width:95vw; border:1px solid #c9b89385; border-radius:15px; color:#f9f2de;
+    background:linear-gradient(120deg,#172333ed,#101c30ef); box-shadow:0 5px 20px #0005,inset 0 1px #ffffff10;
+    padding:6px; pointer-events:auto; user-select:none; font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;
+}
+.rail-transit { padding:9px 22px; pointer-events:none; }
+.rail-panel { padding:11px 16px 8px; }
+.rail-panel header,.rail-controls { display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; }
+.rail-panel header { margin:0 3px 9px; color:#b9c9d7; font-size:12px; gap:12px; }
+.rail-panel strong { font:600 15px/1.2 serif; letter-spacing:2px; color:#f4d498; }
+.rail-panel b { color:#fff6df; margin-right:auto; font-weight:500; }
+.rail-panel output { font-variant-numeric:tabular-nums; min-width:57px; text-align:right; color:#fff; }
+.rail-dock button,.rail-controls span { border:1px solid #d8dfef30; color:inherit; background:#8393ac21; font:inherit; padding:7px 10px; border-radius:9px; white-space:nowrap; cursor:pointer; }
+.rail-controls span { color:#abbbcc; cursor:default; background:none; border-color:transparent; }
+.rail-dock kbd { font:600 11px system-ui; display:inline-block; min-width:16px; border:1px solid currentColor; border-radius:4px; padding:0 2px; margin-right:6px; opacity:.85; }
+.rail-dock button:first-child { background:#f1dcae; color:#233045; font-weight:600; }
+.rail-dock button:not(:disabled):hover { color:#141d30; background:#fff8e8; }
+.rail-dock button:disabled { cursor:default; opacity:.45; }
+.rail-panel small { display:block; margin-top:6px; font-size:11px; text-align:center; color:#b2c2d3; }
+@media (max-width:720px),(max-height:520px){
+    .rail-panel { padding:6px; bottom:6px; font-size:12px; }
+    .rail-panel small,.rail-panel kbd { display:none; }
+    .rail-dock button,.rail-controls span { padding:6px; }
+    .rail-panel header { gap:5px; margin-bottom:4px; font-size:11px; }
+}

@@ -1,7 +1,21 @@
-import { useLoader, useThree } from '@react-three/fiber'
+import { useLoader, useThree, type RootState } from '@react-three/fiber'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { Texture } from 'three'
 import { useMemo } from 'react'
+
+const loaders = new WeakMap<object, KTX2Loader>()
+export function releaseBasisLoader(gl: RootState['gl']) {
+  loaders.get(gl)?.dispose()
+  loaders.delete(gl)
+}
+export function basisLoader(gl: RootState['gl']) {
+  let loader = loaders.get(gl)
+  if (!loader) {
+    loader = new KTX2Loader().setWorkerLimit(2).setTranscoderPath('/basis/').detectSupport(gl)
+    loaders.set(gl, loader)
+  }
+  return loader
+}
 
 export function useKTX2Texture(paths: Record<string, string>) {
   const gl = useThree((state) => state.gl)
@@ -12,10 +26,7 @@ export function useKTX2Texture(paths: Record<string, string>) {
     return { keys, urls }
   }, [paths])
 
-  const textures = useLoader(KTX2Loader, urls, (loader) => {
-    loader.setTranscoderPath('https://cdn.jsdelivr.net/gh/pmndrs/drei-assets@master/basis/')
-    loader.detectSupport(gl)
-  })
+  const textures = useLoader(basisLoader(gl), urls)
 
   const result = useMemo(() => {
       const res: Record<string, Texture> = {}

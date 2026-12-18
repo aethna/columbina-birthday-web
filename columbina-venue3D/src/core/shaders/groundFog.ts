@@ -64,7 +64,35 @@
  *    用绝对 0 会让低洼处整片没雾、高处整片是雾。
  */
 import { Color } from 'three';
-import { Fn, cameraPosition, exp, float, max, mix, output, positionWorld, smoothstep, uniform, vec4 } from 'three/tsl';
+import { Fn, cameraPosition, dot, exp, float, length, max, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import { uSkyBlend, uSunDir, uSkyHorizon } from './uniforms';
+
+// Optical extinction rather than a solid wall at the grass cutoff. The final
+// blend hides the end of the actual terrain, not the forest in front of it.
+const airNear = uniform(26);
+const airDensity = uniform(.0046);
+const airWeight = uniform(1);
+export function updateVistaAir(near:number, density:number, weight:number) {
+    airNear.value=near;
+    airDensity.value=density;
+    airWeight.value=weight;
+}
+
+export function airTint(direction:any) {
+    const sun = dot(direction,uSunDir).max(0);
+    const cool = mix(vec3(.012,.026,.062),vec3(.205,.378,.66),uSkyBlend);
+    const forward = sun.mul(sun).mul(sun).mul(.53).add(.13).mul(uSkyBlend);
+    return mix(cool,uSkyHorizon,forward);
+}
+
+export const vistaAirNode = Fn(() => {
+    const ray = positionWorld.sub(cameraPosition);
+    const d = length(ray);
+    const depth = d.sub(airNear).max(0);
+    const transmission = exp(depth.mul(airDensity).negate());
+    const haze = transmission.mul(smoothstep(290,420,d).oneMinus()).oneMinus().mul(airWeight);
+    return vec4(mix(output.rgb,airTint(ray.div(d.max(.001))),haze),output.a);
+})();
 
 /** 雾总开关（0 = 完全关） */
 const GON = uniform(1.0);

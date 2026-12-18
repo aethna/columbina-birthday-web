@@ -3,12 +3,13 @@ import { useEffect } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { CameraControls } from '@react-three/drei';
 import { Group } from 'three';
-import { CAMERA_POSITION, CAMERA_LOOKAT } from '../CameraViewControl';
+import { followTargetY, type Locomotion } from '../../../core/world/locomotion';
 import { useGameStore, CameraMode, selectFreezeLook } from '../../../core/store/gameStore';
 import { useGameStore2 } from '../../../core/game/questStore';
 
 interface UseFollowCameraProps {
   characterRef: React.MutableRefObject<Group | null> | null;
+  openingLead: React.MutableRefObject<{ x: number; z: number }>;
   controlsRef: React.MutableRefObject<CameraControls | null>; 
   enabled: boolean;
   /**
@@ -81,6 +82,7 @@ export function requestPointerLockNow(): void {
 export function useFollowCamera({
   characterRef,
   controlsRef,
+  openingLead,
   enabled,
   freezeLook,
 }: UseFollowCameraProps) {
@@ -92,12 +94,13 @@ export function useFollowCamera({
     const onMove = (e: MouseEvent) => {
       // 光标自由期间不吃 movementX/Y —— 否则鼠标一移画面就跟着疯转
       if (freezeLook) return;
+      if (e.movementX || e.movementY) openingLead.current.x = openingLead.current.z = 0;
       controlsRef.current?.rotate(-e.movementX * 0.002, -e.movementY * 0.002, true);
     };
 
     document.addEventListener('mousemove', onMove);
     return () => document.removeEventListener('mousemove', onMove);
-  }, [enabled, freezeLook, controlsRef]);
+  }, [enabled, freezeLook, controlsRef, openingLead]);
 
   // Handle Pointer Lock
   useEffect(() => {
@@ -234,9 +237,20 @@ export function useFollowCamera({
   }, [enabled, freezeLook, gl.domElement]);
 
   useFrame(() => {
-    if (!enabled || !controlsRef.current || !characterRef?.current) return;
+    if (!enabled || !controlsRef.current || !characterRef?.current || characterRef.current.userData.riding) return;
     
     const { x, y, z } = characterRef.current.position;
-    controlsRef.current.moveTo(x, y + 1.0, z, true);
+    const s = characterRef.current.userData.locomotion as Locomotion | undefined;
+    const lead = openingLead.current;
+    const exit = characterRef.current.userData.railExitView;
+    if (exit) {
+      delete characterRef.current.userData.railExitView;
+      lead.x = lead.z = 0;
+      controlsRef.current.setLookAt(x + exit.x, y + exit.y, z + exit.z, x, followTargetY(s,y), z, false);
+      return;
+    }
+    // 进场偏构图在首次移动后交回原跟随中心。传送瞬移锚点，不旋转镜头、不扫过整张地图。
+    if (s?.teleport || s?.contact === false || x !== 0 || z !== -10) lead.x = lead.z = 0;
+    controlsRef.current.moveTo(x + lead.x, followTargetY(s, y), z + lead.z, !s?.teleport);
   });
 }

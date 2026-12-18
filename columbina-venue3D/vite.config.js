@@ -7,6 +7,7 @@ import react from "@vitejs/plugin-react";
 import { resolve, join, basename } from "path";
 import { createReadStream, existsSync, readdirSync } from "fs";
 import basicSsl from "@vitejs/plugin-basic-ssl";
+import { mmdCompat } from './build/mmdCompat.js';
 
 /* ────────────────────────────────────────────────────────────────────────────
  * `.wasm` 的 MIME（本地 dev 专用的小补丁）
@@ -198,7 +199,8 @@ export default {
       '@core': resolve(__dirname, 'packages/three-core/src')
     },
   },
-  plugins: [react(), basicSsl(), wasmMime(), publicHot()],
+  plugins: [react(), basicSsl(), wasmMime(), publicHot(), mmdCompat()],
+  optimizeDeps: { exclude: ['@yohawing/three-mmd-loader'] },
   server: {
     host: true,
     https: true,
@@ -280,10 +282,13 @@ export default {
          *     首屏总字节比缓存命中率重要得多。
          *   · 只拆「库 / 业务」两份：库体基本不变、可以长期吃缓存；业务代码改一次只
          *     重下这一份。这才是这个项目真正需要的粒度。
-         * 所以这里只用一条规则：`node_modules` 全进 `lib`。
+         * 静态启动页只加载 React；三维依赖在点开始后再一起下载。
          * ⚠️ 别再按库名细分 —— 上面那 15% 是实打实测出来的，不是猜的。 */
         manualChunks(id) {
+          // App 和入口共用 preload helper。若被 lib 收走，会把 2.5 MB 的 3D 包拖回菜单。
+          if (id === '\0vite/preload-helper.js') return 'entry-ui';
           if (!id.includes("node_modules")) return;
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "entry-ui";
           /* ⚠️ `eruda` 必须**排除**（返回 undefined = 交给 rollup 默认行为）。
            *   它是 `WorldController.tsx:210` 里 `?debug=true` 才触发的 `import()`
            *   动态加载 —— 默认会单独成一块、**只有开了调试才下载**。
@@ -298,5 +303,3 @@ export default {
     },
   },
 };
-
-

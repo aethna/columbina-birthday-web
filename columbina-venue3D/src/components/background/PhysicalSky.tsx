@@ -40,7 +40,7 @@
  *    图在那一刻就建死了。所以驱动它只能改 `uniform.value`。而 `opacityNode` 是独立槽，
  *    构造后**可以**替换（和 `WaterMesh` 一样的性质）。
  */
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 import { Fn, float, vec4 } from 'three/tsl';
@@ -67,11 +67,14 @@ const MIE_G = QNUM('mieg', 0.8)!;
 
 export function PhysicalSky({ visible = true }: { visible?: boolean }) {
     const camera = useThree((s) => s.camera);
+    const hasRendered = useRef(false);
 
     const sky = useMemo(() => {
         if (!SKY_ON) return null;
 
         const s: any = new SkyMesh();
+        s.name = 'physical-sky';
+        s.onAfterRender = () => { hasRendered.current = true; };
         s.scale.setScalar(SKY_SCALE);
         // 穹顶跟着相机走 ⇒ 视锥剔除会把它的包围球算在世界原点，必须自己关掉
         s.frustumCulled = false;
@@ -130,6 +133,12 @@ export function PhysicalSky({ visible = true }: { visible?: boolean }) {
         sky.position.copy(camera.position);
         sky.sunPosition.value.copy(uSunDir.value).normalize();
     });
+
+    // Read the current opacity after DirectionalLight, before PostFX draws the scene.
+    // Draw once to warm the daytime pipeline. After that a fully transparent dome can be skipped.
+    useFrame(() => {
+        if (sky) sky.visible = !hasRendered.current || Math.fround(uStarIntensity.value) !== 1;
+    }, 0.5);
 
     useEffect(() => () => {
         if (!sky) return;

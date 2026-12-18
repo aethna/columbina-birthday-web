@@ -16,7 +16,8 @@
  *     f(x,z) = Σᵢ Aᵢ · sin( 2π·(nxᵢ·x + nzᵢ·z) / W + φᵢ )       nxᵢ, nzᵢ ∈ ℤ
  *
  * `x → x + W` 时每一项的相位都前进 `2π·nxᵢ`，是 `2π` 的整数倍 ⇒ **每项各自周期为 `W`**，
- * 求和当然也以 `W` 为周期。数学上严格成立，不依赖任何取模技巧。
+ * 因而 X 方向的和以 `W` 为周期。Z 改短后不能缩放整片丘陵或把旧波场直接截断；
+ * 只在南端过渡带内平滑混入下一幅北缘，保留原站台、山谷、岸线与会场的世界坐标。
  *
  * 为什么不用「把 Perlin 的格点索引取模」：GPU 侧的 `mx_fractal_noise_float` 是 three 内置
  * MaterialX 函数（`node_modules/three/src/nodes/materialx/lib/mx_noise.js:834`），
@@ -34,14 +35,21 @@
  * 所以换掉之后地形丘陵的疏密尺度**基本没变**，只是变成了严格周期。
  */
 
-/**
- * 世界（环面）边长，米。
- *
- * `768 = 2⁸ × 3`，能被 1/2/3/4/6/8/12/16/24/32/48/64/96/128/192/256/384 整除
- * —— 各层格子的周期 `round(768 / cell)` 都落在整数量级上，误差最小。
- * 又是可视半径（雾 `far = 82 m`）的 9 倍以上，接缝远在天边。
- */
+/** 仅裁南端，绝不平移会场；X 正向向东、Z 正向向南，单位为米。 */
 export const WORLD_SIZE = 768;
+export const WORLD_DEPTH = 544;
+export const WORLD_NORTH = -384;
+export const WORLD_SOUTH = WORLD_NORTH + WORLD_DEPTH;
+
+/** 地图基本域 [-384,160)，区别于相对任意中心的最短有向差。 */
+export function wrapZ(z: number): number {
+    return z - WORLD_DEPTH * Math.floor((z - WORLD_NORTH) / WORLD_DEPTH);
+}
+
+// 最南轨道和站台在 z<80。原波长保留至 z=96，最后 64m 把旧波场接到北缘。
+export const WAVE_JOIN_Z = WORLD_SOUTH - 64;
+// 非周期 MaterialX 微起伏在边界处将幅值与一阶导数一并收至零，避免四倍 FBM 采样。
+export const BASE_EDGE_M = 16;
 
 /** 把格子索引 `i` 折进 `[0, period)`（`period ≤ 0` 时原样返回）。 */
 export function wrapIndex(i: number, period: number): number {
@@ -57,32 +65,43 @@ export function wrapIndex(i: number, period: number): number {
  * 所有「到某个区域中心的距离」都必须走这个函数，否则区域（会场 / 月球）会在环面上
  * 被切成两半 —— 半边有、半边没有。
  *
- * ⚠️ 逐轴取 `tdiff` 得到的是**方形环面**（不是圆环面）。这不影响正确性：
- *   区域半径最大 62 m，而折返线在 ±384 m 处，那里权重早就已经是 0 了，
- *   所以折线处的「距离跳变」永远落在权重为 0 的区域里，看不见。
+ * ⚠️ 这里只算 X，Z 用 `tdiffZ`，不可将 Z 基本域的南北边界用作距离折返线。
  */
 export function tdiff(a: number, b: number): number {
     const d = a - b;
     return d - WORLD_SIZE * Math.round(d / WORLD_SIZE);
 }
 
+export function tdiffZ(a: number, b: number): number {
+    const d = a - b;
+    return d - WORLD_DEPTH * Math.round(d / WORLD_DEPTH);
+}
+
 /** 一条平面波：`[nx, nz, 幅值, 相位]`。 */
 export type Wave = readonly [number, number, number, number];
 
 /**
- * **严格以 `WORLD_SIZE` 为周期**的标量噪声。
+ * 丘陵、密度和林路共用。南端混合两份波值，而不是混合坐标（后者会挤出密集折纹）。
  *
  * @param waves 平面波表（见 `WILD_WAVES_L` / `WILD_WAVES_M` 等）
  * @param gain  整体倍率（用来把叠加结果归一化回原来 `fractalNoise3` 的量级）
  */
 export function periodicWaves(x: number, z: number, waves: readonly Wave[], gain = 1): number {
+    const local = wrapZ(z);
+    const a = waveSum(x, local, waves);
+    if (local <= WAVE_JOIN_Z) return a * gain;
+    const t = (local - WAVE_JOIN_Z) / (WORLD_SOUTH - WAVE_JOIN_Z);
+    return (a + (waveSum(x, local - WORLD_DEPTH, waves) - a) * t * t * (3 - 2 * t)) * gain;
+}
+
+function waveSum(x: number, z: number, waves: readonly Wave[]): number {
     const k = (Math.PI * 2) / WORLD_SIZE;
     let s = 0;
     for (let i = 0; i < waves.length; i++) {
         const w = waves[i];
         s += w[2] * Math.sin(k * (w[0] * x + w[1] * z) + w[3]);
     }
-    return s * gain;
+    return s;
 }
 
 /*

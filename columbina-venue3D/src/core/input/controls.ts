@@ -1,4 +1,4 @@
-﻿import { InputSystem } from '@core';
+import { InputSystem } from '@core';
 
 export type GameAction = 'MoveForward' | 'MoveBackward' | 'RotateLeft' | 'RotateRight' | 'Run' | 'Jump';
 
@@ -23,9 +23,36 @@ export type GameAction = 'MoveForward' | 'MoveBackward' | 'RotateLeft' | 'Rotate
 class LockableInputSystem extends InputSystem<GameAction> {
   /** 锁定期间：所有按键与摇杆读数一律当作「没按」。 */
   private locked = false;
+  private jumpPress = false;
 
   setLocked(locked: boolean): void {
     this.locked = locked;
+    if (locked) this.clearJump();
+  }
+
+  // 短按可能完全落在两帧之间；锁存上升沿，长按另读 isPressed。
+  override setButton(action: GameAction, down: boolean): void {
+    if (action === 'Jump' && down) {
+      if (this.locked || super.isPressed(action)) return;
+      this.jumpPress = true;
+    }
+    super.setButton(action, down);
+  }
+
+  consumeJumpPress(): boolean {
+    const pressed = this.jumpPress;
+    this.jumpPress = false;
+    return pressed;
+  }
+
+  clearJump(): void {
+    this.jumpPress = false;
+    super.setButton('Jump', false);
+  }
+
+  override reset(): void {
+    super.reset();
+    this.jumpPress = false;
   }
 
   isLocked(): boolean {
@@ -50,5 +77,5 @@ export const keyBindings: Record<string, GameAction> = {
   KeyS: 'MoveBackward', ArrowDown: 'MoveBackward',
   KeyA: 'RotateLeft', ArrowLeft: 'RotateLeft',
   KeyD: 'RotateRight', ArrowRight: 'RotateRight',
-    Space: 'Jump'
+  Space: 'Jump',
 };

@@ -174,6 +174,7 @@ export function PhotoBar() {
 
         const c = useGameStore.getState().characterRef?.current;
         if (c) {
+            c.userData.riding?.release();
             c.position.set(SPAWN_XZ[0], c.position.y, SPAWN_XZ[1]);
             c.rotation.y = SPAWN_YAW;
         }

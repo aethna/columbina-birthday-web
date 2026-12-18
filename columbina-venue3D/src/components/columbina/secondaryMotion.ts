@@ -164,7 +164,9 @@ export interface SecondaryRig {
     landSpreadAmp: number;
     /** 头发相对裙摆的额外增益（参考视频 `dHair` pp 是 `dH` 的 1.58×，缺省 1.35） */
     landHairK: number;
-    /** ★ 第四十二轮：头发骨尾**世界 Y 绝对底限**（`?hairfloor=`，0 = 关闭，逐位回滚）。
+    /** 步行时支撑面的世界 Y，空中、游泳和传送时为 NaN，停用发尾抬底。 */
+    hairBaseY: number;
+    /** 头发骨尾相对支撑面的底限（`?hairfloor=`，0 = 关闭）。
      *  理由（用户 m10457 / m11243）：「走路时头发最低落点穿模，抬高低点即可」。
      *  与 `landLiftAmp` 的差别：那是**高斯脉冲**，脉冲之间归零 ⇒ 低点从来没被抬过；
      *  这里给一个**常量底限**，任何时刻骨尾低于它就补抬，只作用于头发。 */
@@ -1587,7 +1589,7 @@ export function createSecondaryMotion(
      * 所以不能直接用 1.58 当增益；实测 30° 时头发 `lowY` 只有裙摆的 0.83×（径向力臂短，
      * 发根贴中轴），补到 1.35 后发梢 0.17 m vs 裙摆 0.29 m，比例才接近参考的 1.58×。 */
     const landHairK = Math.max(0.1, Math.min(4, opts.landHairK ?? 1.35));
-    /* ★ 第四十二轮：头发骨尾世界 Y 底限（米）。`<= 0` = 整条通道关闭。 */
+    /* 头发骨尾相对地面底限（米）。`<= 0` = 整条通道关闭。 */
     const hairFloor = Math.max(0, Math.min(2.2, opts.hairFloor ?? 0));
     /** 外扩权重的下段偏置（0 = 下摆最末一截完全不吃外扩；缺省 0.25） */
     const spBias = Math.max(0, Math.min(1, opts.landSpBias ?? 0.25));
@@ -2609,7 +2611,7 @@ export function createSecondaryMotion(
          *  幅度全 0（`?secland=-1`）⇒ `landWgt` 全 0 ⇒ 运行期整块跳过、`landN` 恒 0。 */
         landPulse: 0, landLiftAmp, landSpreadAmp, landHairK, landWgt, landSpreadWgt, landSpBias: spBias,
         /* ★ 第四十二轮：头发底限 + 诊断量（见 `SecondaryOptions.hairFloor`） */
-        hairFloor, hairFloorN: 0, hairFloorDeg: 0, hairFloorMinY: 0, hairFloorApplied: 0,
+        hairBaseY: 0, hairFloor, hairFloorN: 0, hairFloorDeg: 0, hairFloorMinY: 0, hairFloorApplied: 0,
         hairSolveOff: hairSolve ? 0 : 1, hairAnimOnly: 0,
         hairFloorAnim: Math.max(0, Math.min(1.6, Number(new URLSearchParams(window.location.search).get('hairflooranim') ?? 0) || 0)),
         landN: 0, landDeg: 0,
@@ -2885,6 +2887,9 @@ export function updateSecondary(
     const matGroup = rig.matGroup;
     /** ★ 第二十二轮：起步渐入权重（调用点每帧写 `rig.gaitW`）。见 `SecondaryRig.gaitW`。 */
     const gaitW = Math.max(0, Math.min(1, rig.gaitW || 0));
+    // A negative world height is valid in the crater. Only the *relative* setting can be disabled by zero.
+    const hairBaseY = rig.hairBaseY;
+    const supported = Number.isFinite(hairBaseY);
     const d = Math.min(Math.max(dt, 1 / 240), 1 / 30);
     const gStep = rig.gravity * d * d;
     /* ★ 侧摆时压掉前后摆的比例（`?secsidekill=`，缺省 0.35；见逐骨那段的长注释）。
@@ -3552,8 +3557,8 @@ export function updateSecondary(
         if (rig.hairSolveOff === 1 && matGroup[i] === 1) {
             // Raise only the low end of the original animation. World-space length includes mesh scale.
             // Above the floor the original quaternion remains untouched; hairflooranim=0 restores V4.
-            const hairMinY = rig.hairFloorAnim;
-            if (hairMinY > 0 && gaitW > 1e-4) {
+            const hairMinY = hairBaseY + rig.hairFloorAnim;
+            if (supported && rig.hairFloorAnim > 0 && gaitW > 1e-4) {
                 b.updateWorldMatrix(true, false);
                 _vHead.setFromMatrixPosition(b.matrixWorld);
                 const hairFloorDir = new THREE.Vector3(restDirLocal[i * 3], restDirLocal[i * 3 + 1], restDirLocal[i * 3 + 2])
@@ -4473,7 +4478,7 @@ export function updateSecondary(
                 }
             }
         }
-        /* ── ★★★ 第四十二轮：**头发骨尾世界 Y 底限**（`?hairfloor=`）──────────────
+        /* ── ★★★ 第四十二轮：**头发骨尾离地底限**（`?hairfloor=`）──────────────
          *  用户 m10457：「头发是走路时落下去才会穿模，你只需要调整落点，抬高即可」。
          *  实测（`_tools/u37ph.js`，按 `stepPhase` 分 10 桶）：`seclandlift` 0/8/20/40
          *  四档在相位 0.0/0.5 两桶的 `tipY` **逐位相同 1.493~1.500** —— 因为
@@ -4484,11 +4489,11 @@ export function updateSecondary(
          *  ⚠️ 轴 = `up × 径向`（与落脚脉冲同一条）：绕它转会把「向下」转向「向外」，
          *    实测同时带径向位移（`seclandlift=20` 时 `rMax` +83 mm），这正是需要的。
          *  回滚：`?hairfloor=0`（缺省 0）⇒ 整块不进。 */
-        if (hairFloor > 0 && matGroup[i] === 1 && gaitW > 1e-4) {
+        if (supported && hairFloor > 0 && matGroup[i] === 1 && gaitW > 1e-4) {
             const gfl = gaitW;
             /* 本骨骨尾当前世界 Y：骨头 + 静止方向 × 骨长（与写回同一口径） */
             const tipY = _vHead.y + _vRest.y * L;
-            const need = hairFloor - tipY;
+            const need = hairBaseY + hairFloor - tipY;
             if (need > 0.001) {
                 const sxF = _vHead.x - _vRootPos.x, szF = _vHead.z - _vRootPos.z;
                 const olF = Math.hypot(sxF, szF);
@@ -4822,8 +4827,10 @@ export function updateSecondary(
     }
     // Long back hair uses PMX raw F/F2 names, not the short Bone_Hair strands.
     // Correct after the original solver so its high poses and timing are preserved.
-    const backHairFloor = Math.max(0, Math.min(1.15, Number(new URLSearchParams(window.location.search).get('backhairfloor') ?? 1.05) || 0));
-    if (backHairFloor > 0 && gaitW > 0.99) {
+    const backClearance = Math.max(0, Math.min(1.15, QNUM('backhairfloor',1.05)));
+    if (supported && backClearance > 0 && gaitW > 0) {
+        const backHairFloor = hairBaseY + backClearance;
+        const liftWeight = THREE.MathUtils.smoothstep(gaitW,0,.99);
         for (const side of ['左', '右']) {
             for (const chain of ['F', 'F2']) {
                 const root = bones.find(b => b.userData.mmdBoneName === side + chain + '_0_1');
@@ -4843,6 +4850,7 @@ export function updateSecondary(
                 const factor = Math.sqrt(1 - targetY * targetY) / horizontal;
                 const target = new THREE.Vector3(direction.x * factor, targetY, direction.z * factor);
                 const rotation = new THREE.Quaternion().setFromUnitVectors(direction, target);
+                if (liftWeight < 1) rotation.slerp(new THREE.Quaternion(), 1 - liftWeight);
                 const parentRotation = root.parent.getWorldQuaternion(new THREE.Quaternion());
                 root.quaternion.premultiply(parentRotation.clone().invert().multiply(rotation).multiply(parentRotation));
                 root.updateMatrix();
@@ -4851,8 +4859,9 @@ export function updateSecondary(
         }
     }
     // Narrow the back-hair opening by horizontal yaw only: world Y stays unchanged.
-    const backHairGap = Math.max(0.2, Math.min(1, Number(new URLSearchParams(window.location.search).get('backhairgap') ?? 0.91)));
-    if (gaitW > 0.99 && backHairGap < 1) {
+    const backHairGap = THREE.MathUtils.lerp(1, Math.max(0.2, Math.min(1, QNUM('backhairgap',.91))),
+        THREE.MathUtils.smoothstep(gaitW,0,.99));
+    if (supported && backHairGap < 1) {
         const hairSideAxis = _vSide.clone().setY(0).normalize();
         const hairFrontAxis = new THREE.Vector3().crossVectors(hairSideAxis, new THREE.Vector3(0, 1, 0));
         for (const side of ['左', '右']) for (const chain of ['F', 'F2']) {

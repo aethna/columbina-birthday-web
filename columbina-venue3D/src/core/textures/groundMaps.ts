@@ -22,6 +22,11 @@
  * `normalize(tex*2-1)` 直接可用，**不需要整体重映射**，要加凹凸感只调缩放系数。
  */
 import * as THREE from 'three/webgpu'
+import { basisLoader } from '@core/hooks/useKTX2Texture'
+import { qualityProfile } from '../quality'
+import { DUST_MEAN } from './moonSlots'
+import { QNUM } from '../utils/query'
+import type { RootState } from '@react-three/fiber'
 
 export interface GroundMaps {
     /** 反照率（sRGB 编码贴图） */
@@ -29,7 +34,7 @@ export interface GroundMaps {
     /** 切线空间法线（OpenGL 约定，线性数据贴图） */
     normal: THREE.Texture
     /** 粗糙度（灰度，线性数据贴图） */
-    rough: THREE.Texture
+    rough: THREE.Texture | null
     /** 反照率贴图的逐通道均值（sRGB 编码值的算术平均），用于归一化 */
     mean: [number, number, number]
     /** 反照率贴图的**灰度均值（线性空间）**。用途与 `mean` 不同：
@@ -42,44 +47,72 @@ export interface GroundMaps {
 }
 
 const loader = new THREE.TextureLoader()
+type Renderer = RootState['gl']
+const cache = new WeakMap<Renderer, Map<string,Promise<THREE.Texture>>>()
 
-function loadTex(url: string, srgb: boolean): Promise<THREE.Texture> {
-    return loader.loadAsync(url).then((t) => {
+// 同一 renderer 的地面和月石共用只读采样器；卸载区域后清空引用与上传资源。
+export function releaseMoonMaps(gl: Renderer) {
+    const entries = cache.get(gl)
+    cache.delete(gl)
+    entries?.forEach(p=>p.then(t=>t.dispose(),()=>{}))
+}
+
+function loadTex(gl:Renderer, key: string, srgb: boolean): Promise<THREE.Texture> {
+    let entries=cache.get(gl)
+    if(!entries) { entries=new Map(); cache.set(gl,entries) }
+    const existing=entries.get(key)
+    if(existing) return existing
+    const size=qualityProfile.groundMax
+    const load=async()=>{
+        if(size<2048 && QNUM('ktx',1)>0) {
+            try { return await basisLoader(gl).loadAsync(`/textures/ground/lite/${key}_${size}.ktx2`) }
+            catch(err){ console.warn('[ground] KTX2 转码失败，改用本地 PNG',err) }
+        }
+        const t=await loader.loadAsync(`/textures/ground/${key}_2k.png`)
+        if(t.image.width>size) {
+            const c=document.createElement('canvas'); c.width=c.height=size
+            const ctx=c.getContext('2d')
+            if(ctx) { ctx.drawImage(t.image,0,0,size,size); t.image=c }
+        }
+        return t
+    }
+    const pending=load().then((t) => {
+        t.name=key
         t.wrapS = THREE.RepeatWrapping
         t.wrapT = THREE.RepeatWrapping
-        t.anisotropy = 8
+        t.anisotropy = size===512 ? 4 : 8
         // 数据贴图（法线/粗糙度）保持默认 NoColorSpace，绝不能标成 sRGB
         if (srgb) t.colorSpace = THREE.SRGBColorSpace
         t.needsUpdate = true
         return t
-    })
+    }).catch(err=>{entries!.delete(key);throw err})
+    entries.set(key,pending)
+    return pending
 }
 
 /** 月球月壤 —— Poly Haven `moon_dusted_01`（真实月壤扫描，2k，CC0）。
  *  `tile = 2.6 m`：2k 贴图铺 2.6 m ⇒ 一个纹素 ≈ 1.3 mm，近看有颗粒、远看有斑驳。 */
-export function loadMoonRegolith(): Promise<GroundMaps> {
-    const dir = '/textures/ground'
+export function loadMoonRegolith(gl:Renderer, rocks=false): Promise<GroundMaps> {
     return Promise.all([
-        loadTex(`${dir}/moon_dusted_01_diff_2k.png`, true),
-        loadTex(`${dir}/moon_dusted_01_nor_gl_2k.png`, false),
-        loadTex(`${dir}/moon_dusted_01_rough_2k.png`, false),
+        loadTex(gl,'moon_dusted_01_diff', true),
+        loadTex(gl,'moon_dusted_01_nor_gl', false),
+        rocks ? loadTex(gl,'moon_dusted_01_rough', false) : null,
     ]).then(([albedo, normal, rough]) => ({
         albedo,
         normal,
         rough,
-        mean: [0.4950, 0.4686, 0.4295] as [number, number, number],
+        mean: DUST_MEAN,
         gray: 0.1908,
         tile: 2.6,
     }))
 }
 
 /** 带小坑的月壤 —— Poly Haven `moon_meteor_01`（有迷你撞击坑）。留给「坑缘附近」用。 */
-export function loadMoonMeteor(): Promise<GroundMaps> {
-    const dir = '/textures/ground'
+export function loadMoonMeteor(gl:Renderer): Promise<GroundMaps> {
     return Promise.all([
-        loadTex(`${dir}/moon_meteor_01_diff_2k.png`, true),
-        loadTex(`${dir}/moon_meteor_01_nor_gl_2k.png`, false),
-        loadTex(`${dir}/moon_meteor_01_rough_2k.png`, false),
+        loadTex(gl,'moon_meteor_01_diff', true),
+        loadTex(gl,'moon_meteor_01_nor_gl', false),
+        null,
     ]).then(([albedo, normal, rough]) => ({
         albedo,
         normal,

@@ -4,9 +4,8 @@ import * as THREE from 'three/webgpu'
 import { useGridSnapping } from '../../core/utils/gridSnapping'
 import { GrassLOD } from './GrassLOD'
 import type { GrassProps } from './core/config'
-import { DEFAULT_BLADE_STEPS_PER_CELL } from './core/config'
 import { useGameStore } from '../../core/store/gameStore'
-import { useGrassUniforms } from './hooks/useGrassUniforms'
+import { useGrassUniforms, updateGrassContact } from './hooks/useGrassUniforms'
 import { useGrassCompute } from './hooks/useGrassCompute'
 
 export default function GrassWebGPU({ cullCamera, visible = true }: GrassProps = {} as GrassProps) {
@@ -20,39 +19,34 @@ export default function GrassWebGPU({ cullCamera, visible = true }: GrassProps =
   const characterPos = useMemo(() => new THREE.Vector3(), [])
 
   const { uniforms, params } = useGrassUniforms()
-  const { lodBuffers, grassData } = useGrassCompute(uniforms, cameraToUse)
 
   // Use centralized grid snapping hook
   useGridSnapping({
     camera: cameraToUse,
-    onSnap: ({ snappedX, snappedZ, currentCellX, currentCellZ }) => {
+    onSnap: ({ snappedX, snappedZ }) => {
       if (!groupRef.current) return;
 
       groupRef.current.position.set(snappedX, 0, snappedZ)
       groupRef.current.updateMatrixWorld(true)
 
-      if (groupRef.current) {
-        uniforms.compute.uGroupOffset.value.setFromMatrixPosition(groupRef.current.matrixWorld)
-        uniforms.material.uGroupOffset.value.copy(uniforms.compute.uGroupOffset.value)
-        if (uniforms.compute.uGridIndex) {
-          // Convert snap-cell index to blade-level index so the PCG seed
-          // stays aligned with the world position (snappedX = cellX * bladeStepsPerCell * BLADE_SPACING)
-          uniforms.compute.uGridIndex.value.set(
-            currentCellX * DEFAULT_BLADE_STEPS_PER_CELL,
-            currentCellZ * DEFAULT_BLADE_STEPS_PER_CELL,
-          )
-        }
-      }
+      uniforms.compute.uGroupOffset.value.setFromMatrixPosition(groupRef.current.matrixWorld)
+      uniforms.material.uGroupOffset.value.copy(uniforms.compute.uGroupOffset.value)
     },
   })
 
   useFrame(() => {
+    updateGrassContact(uniforms.compute, characterRef?.current)
+    const stamp = characterRef?.current?.userData.locomotion?.footprint
+    uniforms.material.uFootprint.value.set(stamp?.x ?? 0, stamp?.z ?? 0, stamp?.strength ?? 0)
     if (characterRef?.current) {
       characterRef.current.getWorldPosition(characterPos);
       uniforms.material.uCharacterWorldPos.value.copy(characterPos);
       uniforms.compute.uCharacterWorldPos.value.copy(characterPos);
     }
   })
+
+  // Register compute last, after grid + character updates, to avoid one-frame stale indices.
+  const { lodBuffers, grassData } = useGrassCompute(uniforms, cameraToUse, visible)
 
   return (
     <group ref={groupRef} visible={visible}>

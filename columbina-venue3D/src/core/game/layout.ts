@@ -145,21 +145,29 @@ export const NPC_ORDER = [
     'lumine', 'aether', 'aino', 'naifuer', 'flins', 'sandrone', 'arlecchino',
 ] as const;
 
-const NPC_N = NPC_ORDER.length;
-
-/**
- * 每个 NPC 的站位。半径在 17.5~23.5 m 之间轮转（`(i*7)%5` 给出 0,2,4,1,3 的错落），
- * 方位角均匀铺满一圈 —— 保证「绕场一圈能把 14 个人挨个找到」，又不会站成一排。
- */
-export const NPC_SPOTS: Record<string, Polar> = Object.fromEntries(
-    NPC_ORDER.map((id, i) => [id, { a: 10 + (360 / NPC_N) * i, r: 17.5 + ((i * 7) % 5) * 1.5 }]),
-) as Record<string, Polar>;
+/** 默认委托站位，也是野林避让的真值。保留 1.67 quest.marks 的实测精度，只迁移南部三人；
+ * 不能重抽全员，树木、采集点的变化会改变散点重试次数。派蒙仍由空的朝向派生。 */
+export const NPC_STAND_XZ: Readonly<Record<string, [number, number]>> = {
+    lauma: [22.09755410233526, -49.25281003256854],
+    lyney: [-224.15943634269902, 8.872522848870426],
+    lynette: [72, 96],
+    freminet: [-71.41578777687954, -226.50201059276515],
+    neuvillette: [-110.57679066707226, -176.44140514995286],
+    furina: [137, 89],
+    ineffa: [30.26158499088291, 109.25985752434251],
+    lumine: [131.15888966133502, 7.713924400862129],
+    aether: [0.37673003312615483, 41.025971513823244],
+    aino: [-52.5003112993359, 19.093121803594546],
+    naifuer: [-116, 92],
+    flins: [215.7309714066376, 67.07339035939788],
+    sandrone: [-94.33764484115243, -79.22947399380995],
+    arlecchino: [111.26680576781422, -190.4419415550201],
+};
 
 /** 取某个 NPC 的世界 XZ。找不到时返回场心（不该发生，便于暴露拼写错误）。 */
 export function npcXZ(id: string): [number, number] {
-    const p = NPC_SPOTS[id];
-    if (!p) return [HUB_XZ[0], HUB_XZ[1]];
-    return polar(p.a, p.r);
+    const p = NPC_STAND_XZ[id] ?? HUB_XZ;
+    return [p[0], p[1]];
 }
 
 /* ==================================================================
@@ -211,8 +219,8 @@ export const POINT_SPOTS: Record<string, Polar[]> = {
     water: [{ a: 110, r: 29, cx: CRATER_XZ[0], cz: CRATER_XZ[1] }],
     /* 菲林斯「采集野花」—— 花丛 */
     flower: [{ a: 316, r: 104 }],
-    /* 桑多涅「会发光的蘑菇」—— 发光蘑菇 ×2（委托 count=2，两点拉开 12 m） */
-    mushroom: [{ a: 340, r: 196 }, { a: 346, r: 208 }],
+    /* 桑多涅「会发光的蘑菇」—— 西南林缘定点，保留原实例顺序与采集存档键。 */
+    mushroom: [{ a: 0, r: 0, cx: -87, cz: 96 }, { a: 0, r: 0, cx: -69, cz: 117 }],
     /* 菈乌玛「拾取干柴」—— 干柴堆（会场内圈，守 r≤23） */
     firewood: [{ a: 6, r: 18 }],
 };

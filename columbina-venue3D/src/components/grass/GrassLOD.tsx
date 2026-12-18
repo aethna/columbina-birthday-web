@@ -3,7 +3,7 @@ import { useThree } from "@react-three/fiber";
 import * as THREE from "three/webgpu";
 import { createBladeGeometry, createGrassData } from "./core/grassGeometry";
 import { createGrassMaterial } from "./core/grassMaterial";
-import { DEFAULT_BLADES_PER_AXIS } from "./core/config";
+import { GRASS_LAYOUT } from "./core/config";
 import type { LODBufferConfig } from "./core/config";
 import { QNUM, QCOL } from "../../core/utils/query";
 import { SKY_MODE, VENUE } from "../../core/venuePalette";
@@ -24,28 +24,20 @@ export function GrassLOD({
 }: GrassLODProps) {
 
   const { scene } = useThree();
-  const bladesPerAxis = DEFAULT_BLADES_PER_AXIS;
 
   const mesh = useMemo(() => {
     if (!grassData || !lodBuffer) {
       return null;
     }
 
-    const grassBlades = bladesPerAxis * bladesPerAxis;
-
-    const bladeGeometry = createBladeGeometry(lodBuffer.segments);
+    const bladeGeometry = createBladeGeometry(lodBuffer.segments, lodBuffer.cluster);
     bladeGeometry.setIndirect(lodBuffer.drawBuffer);
-
-    // Get debug color from LOD config
-    const lodDebugColor = lodBuffer.debugColor 
-      ? new THREE.Color(...lodBuffer.debugColor)
-      : new THREE.Color(1, 1, 0);
 
     const { material } = createGrassMaterial(
       grassData,
       lodBuffer.indices,
       uniforms,
-      lodDebugColor,
+      lodBuffer.cluster,
     );
 
     // Get environment map from scene if available
@@ -54,14 +46,13 @@ export function GrassLOD({
     }
 
     const mesh = new THREE.Mesh(bladeGeometry, material);
-    mesh.count = grassBlades;
+    mesh.count = GRASS_LAYOUT.capacity;
     mesh.frustumCulled = false;
     mesh.receiveShadow = false;
     mesh.castShadow = false;
 
     return mesh;
   }, [
-    bladesPerAxis,
     grassData,
     lodBuffer,
     uniforms,
@@ -97,4 +88,3 @@ export function GrassLOD({
 
   return <primitive object={mesh} />;
 }
-

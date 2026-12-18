@@ -11,12 +11,14 @@ import {
   dot,
   mix,
   instancedArray,
-  instanceIndex,
+  textureLevel,
+  globalId,
   sqrt,
   length,
   min,
   atan,
   If,
+  Return,
   float,
   floor,
   round,
@@ -31,15 +33,27 @@ import {
   abs,
 } from "three/tsl";
 
-import { uWindDir, uWindScale, uWindSpeed, uWindStrength, uWindFacing, uTime, uTerrainAmp, uTerrainFreq, uTerrainSeed } from "../../../core/shaders/uniforms";
+import { uWindDir, uWindScale, uWindSpeed, uWindStrength, uWindFacing, uTime } from "../../../core/shaders/uniforms";
 import type { LODBufferConfig } from "./config";
-import { DEFAULT_GRASS_AREA_SIZE, DEFAULT_BLADES_PER_AXIS } from "./config";
+import { grassBands, GRASS_CLIP_MARGIN, GRASS_CLOSE_RADIUS, GRASS_LAYOUT } from "./config";
 import { calculateWindStrength, applyWindFacingAndNormalize } from "../../../core/shaders/windHelpers";
-import { getTerrainHeight, getTerrainNormal } from "../../../core/shaders/terrainHelpers";
+import { getTerrainNormal } from "../../../core/shaders/terrainHelpers";
+import { RAIL_ON, stops } from '../../../core/world/railway';
+import { courts, skiff, SHORE_RADIUS } from '../../../core/world/moonSites';
+import { WORLD_SIZE, WORLD_DEPTH } from '../../../core/worldWrap';
+import { rangeNode, southFieldNode } from '../../../core/shaders/worldHeight';
 /* ★ 世界高度（分区版）：草要长在分区地形上，月球那块地不长草 */
-import { getWorldHeight } from "../../../core/shaders/worldHeight";
+import {
+  craterFloorWeightNode,
+  CRATER_GRASS_HEIGHT_K,
+  CRATER_GRASS_WIDTH_K,
+  FOREST_GRASS_H,
+  getWorldHeight,
+  forestWeightNode,
+  regionGrassMaskNode,
+} from "../../../core/shaders/worldHeight";
 import { hash2to1, hash2to2 } from "./shaderHelpers";
-import { KEEP_OUT_MAX } from "../../../core/world/keepOut";
+import { KEEP_OUT_MAX, KEEP_H_MIN } from "../../../core/world/keepOut";
 
 /**
  * 道具避让因子：1 = 这里可以长满草，0 = 这里在道具肚子里，必须一根不长。
@@ -60,23 +74,19 @@ const keepOutAt = (worldXZ: any, uniforms: any) => {
   const keep = float(1.0).toVar();
   for (let k = 0; k < KEEP_OUT_MAX; k++) {
     const a = uniforms.uKeepA.element(k);   // (中心x, 中心z, 半轴x, 半轴z)
-    const b = uniforms.uKeepB.element(k);   // (cosθ, sinθ, _, _)
     const dx = worldXZ.x.sub(a.x);
     const dz = worldXZ.y.sub(a.y);
-    const c = b.x;
-    const s = b.y;
-    // 世界 → 道具局部（绕 Y 轴旋转 θ 的逆变换），与 keepOutQ() 同式
-    const lx = dx.mul(c).sub(dz.mul(s));
-    const lz = dx.mul(s).add(dz.mul(c));
-    const q = (() => {
+    // 旋转后的过渡带一定在以长半轴为半径的外接圆内。方框留一点浮点余量。
+    const bound = a.z.max(a.w).mul(1.451);
+    If(abs(dx).lessThanEqual(bound).and(abs(dz).lessThanEqual(bound)), () => {
+      const b = uniforms.uKeepB.element(k);   // (cosθ, sinθ, _, _)
+      const lx = dx.mul(b.x).sub(dz.mul(b.y));
+      const lz = dx.mul(b.y).add(dz.mul(b.x));
       const nx = lx.div(a.z);
       const nz = lz.div(a.w);
-      /* ⚠️ 不能用 `.sqr()`：three 的 TSL 节点上**没有**这个方法（实测
-       * `TypeError: lx.div(...).sqr is not a function`，一抛就是整片草地编译失败、
-       * 加载卡在 CALIBRATING 50%）。自己乘自己即可。 */
-      return sqrt(nx.mul(nx).add(nz.mul(nz)));
-    })();
-    keep.assign(min(keep, smoothstep(float(1.0), float(1.45), q)));
+      const q = sqrt(nx.mul(nx).add(nz.mul(nz)));
+      keep.assign(min(keep, smoothstep(float(1.0), float(1.45), q)));
+    });
   }
   return keep;
 };
@@ -84,94 +94,28 @@ const keepOutAt = (worldXZ: any, uniforms: any) => {
 export function createGrassCompute(
   grassData: ReturnType<typeof instancedArray>,
   lodConfigs: LODBufferConfig[],
-  uniforms: Record<string, any>
+  uniforms: Record<string, any>,
 ) {
 
-  // Constants imported from config
-  const BLADES_PER_AXIS = float(DEFAULT_BLADES_PER_AXIS);
-  const GRASS_AREA_SIZE = float(DEFAULT_GRASS_AREA_SIZE);
-  const BLADE_SPACING = float(DEFAULT_GRASS_AREA_SIZE / DEFAULT_BLADES_PER_AXIS);
-
-  // Build LOD routing chain factory function
-  const createLODRoutingChainBuilder = (configs: LODBufferConfig[]) => {
-    return (distToCamera: any, instanceIndex: any) => {
-      if (configs.length === 0) return;
-
-      // Single LOD case
-      if (configs.length === 1) {
-        const config = configs[0];
-        const lodIndex = atomicAdd(
-          config.drawStorage.get("instanceCount"),
-          uint(1)
-        );
-        config.indices.element(lodIndex).assign(uint(instanceIndex));
-        return;
-      }
-
-      // Multi LOD chain builder
-      const buildChain = (index: number): any => {
-        if (index >= configs.length) return;
-
-        const config = configs[index];
-        const isLast = index === configs.length - 1;
-
-        const minDist = float(config.minDistance);
-        const maxDist = config.maxDistance === Infinity
-          ? float(1e9)
-          : float(config.maxDistance);
-
-        // Add some noise to LOD transitions to prevent hard lines
-        const noiseScale = uniforms.uLODNoiseScale;
-        const noiseSeed = fract(float(instanceIndex).mul(0.12345)).mul(2.0).sub(1.0);
-        const noiseOffset = distToCamera.mul(noiseScale).mul(noiseSeed);
-        const noisyDist = distToCamera.add(noiseOffset);
-
-        const inRange = noisyDist.greaterThanEqual(minDist).and(
-          isLast || config.maxDistance === Infinity
-            ? noisyDist.lessThanEqual(maxDist)
-            : noisyDist.lessThan(maxDist)
-        );
-
-        const lodBlock = () => {
-          const lodIndex = atomicAdd(
-            config.drawStorage.get("instanceCount"),
-            uint(1)
-          );
-          config.indices.element(lodIndex).assign(uint(instanceIndex));
-        };
-
-        if (isLast) {
-          return If(inRange, lodBlock);
-        } else {
-          const nextChain = buildChain(index + 1);
-          return If(inRange, lodBlock).Else(() => {
-            if (nextChain) nextChain;
-          });
-        }
-      };
-
-      const chain = buildChain(0);
-      if (chain) chain;
-    };
+  const {near, mid, reference} = GRASS_LAYOUT;
+  // Exactly one append per surviving root. All random decisions use world-grid PCG,
+  // never the moving buffer index or the order of atomic appends.
+  const append = (config: LODBufferConfig, index: any) => {
+    const offset = atomicAdd(config.drawStorage.get('instanceCount'), uint(1));
+    config.indices.element(offset).assign(index);
   };
 
-  const buildLODRouting = createLODRoutingChainBuilder(lodConfigs);
-
   const performCulling = Fn(([worldPos]: [any]) => {
-    const radius = float(1.5);
+    const radius = float(GRASS_CLIP_MARGIN);
     const viewProjMatrix = uniforms.uViewProjectionMatrix;
     const clipPos = viewProjMatrix.mul(vec4(worldPos.x, worldPos.y, worldPos.z, float(1.0)));
 
     const isInFront = clipPos.w.greaterThan(radius.negate());
     const xIn = abs(clipPos.x).lessThan(clipPos.w.add(radius));
-    const yIn = abs(clipPos.y).lessThan(clipPos.w.add(radius));
+    const yIn = abs(clipPos.y).lessThan(clipPos.w.add(2.5));
     const zIn = clipPos.z.lessThan(clipPos.w.add(radius));
 
-    const inFrustum = isInFront.and(xIn).and(yIn).and(zIn);
-
-    const isInCircle = length(worldPos.sub(uniforms.uGroupOffset)).lessThan(GRASS_AREA_SIZE.mul(0.5));
-
-    return inFrustum.and(isInCircle);
+    return isInFront.and(xIn).and(yIn).and(zIn);
   });
 
   const computeFn = Fn(() => {
@@ -179,56 +123,79 @@ export function createGrassCompute(
     const bladeRandY = uniforms.uBladeRandomness.y;
     const bladeRandZ = uniforms.uBladeRandomness.z;
 
-    const calculateWorldPosition = (idx: any) => {
-      const uIdx = uint(idx);
-      const iGridX = uIdx.div( uint(DEFAULT_BLADES_PER_AXIS));
-      const iGridZ = uIdx.mod( uint(DEFAULT_BLADES_PER_AXIS));
-      const offsetStepsX = round(uniforms.uGridIndex.x);
-      const offsetStepsZ = round(uniforms.uGridIndex.y);
-
-      const globalGridX = int(iGridX).add(int(offsetStepsX));
-      const globalGridZ = int(iGridZ).add(int(offsetStepsZ));
-
-      const jitterRand = hash2to2(globalGridX, globalGridZ);
-      const jitterScale = BLADE_SPACING.mul(float(1.0));
-      const jitterX = jitterRand.x.sub(0.5).mul(jitterScale);
-      const jitterZ = jitterRand.y.sub(0.5).mul(jitterScale);
-
-      const gridX = float(iGridX);
-      const gridZ = float(iGridZ);
-      const fx = gridX.div(BLADES_PER_AXIS).sub(0.5);
-      const fz = gridZ.div(BLADES_PER_AXIS).sub(0.5);
-      const px = fx.mul(GRASS_AREA_SIZE);
-      const pz = fz.mul(GRASS_AREA_SIZE);
-
-      const instancePosRaw = vec3(px, float(0.0), pz);
-
-      const worldPos = vec3(
-        instancePosRaw.x.add(jitterX),
-        instancePosRaw.y,
-        instancePosRaw.z.add(jitterZ)
-      ).add(uniforms.uGroupOffset);
-      return { worldPos, globalGridX, globalGridZ };
-    };
-
-    const { worldPos, globalGridX, globalGridZ } = calculateWorldPosition(instanceIndex);
-
+    // Two lattices, one dispatch. Signed starts are permanent world cells,
+    // not offsets into a square that changes phase with the camera.
+    const base = uniforms.uDispatchRectangle, detail = uniforms.uDetailRectangle;
+    const gridIndex = globalId.x.toConst();
+    const baseCount = uint(base.w);
+    If(gridIndex.greaterThanEqual(baseCount.add(uint(detail.w))), () => { Return(); });
+    const extra = gridIndex.greaterThanEqual(baseCount);
+    const rect = select(extra, detail, base).toConst();
+    const k = select(extra, gridIndex.sub(baseCount), gridIndex).toConst();
+    const cell = rect.xy.add(vec2(float(k.div(uint(rect.z))),float(k.mod(uint(rect.z))))).toConst();
+    const spacing = select(extra,float(near.spacing),float(mid.spacing));
+    const period = vec2(WORLD_SIZE,WORLD_DEPTH);
+    const cells = round(period.div(spacing));
+    const id = cell.sub(floor(cell.div(cells)).mul(cells));
+    const globalGridX = int(id.x).add(select(extra,int(11),int(23))).toConst();
+    const globalGridZ = int(id.y).toConst();
+    const xz = cell.add(hash2to2(globalGridX,globalGridZ)).mul(spacing).toConst();
+    const worldPos = vec3(xz.x,0,xz.y);
     const diff = worldPos.sub(uniforms.uCameraPosition);
-    const distToCamera = length(diff);
-    const isCloseEnough = abs(diff.x).add(abs(diff.z)).lessThan(float(3));
-    const isVisible = isCloseEnough.or(performCulling(worldPos));
+    // A cheap conservative reject only. Exact fade below uses terrain Y.
+    const inRange = length(diff.xz).lessThan(select(extra,float(near.radius),float(mid.radius)));
+    const isCloseEnough = abs(diff.x).add(abs(diff.z)).lessThan(float(GRASS_CLOSE_RADIUS));
 
-    If(isVisible, () => {
+    If(inRange, () => {
       const worldXZ = vec2(worldPos.x, worldPos.z);
-
+      const local = worldXZ.sub(round(worldXZ.div(period)).mul(period)).toVar();
+      // Honor the same island/shoreline mask as the lake. No terrain FBM or Voronoi for water.
+      const craterWeight = craterFloorWeightNode(worldXZ).toVar();
+      const density = regionGrassMaskNode(worldXZ, craterWeight).toVar();
+      If(density.lessThanEqual(0), () => { Return(); });
+      if (RAIL_ON) {
+        for(const p of courts){
+          const d=local.sub(vec2(p.x,p.z));
+          If(dot(d,d).lessThan((SHORE_RADIUS+.15)**2),()=>{ Return(); });
+        }
+        const keel=local.sub(vec2(skiff.x,skiff.z)).div(vec2(1.95,.79));
+        If(dot(keel,keel).lessThan(1),()=>{ Return(); });
+        const band = rangeNode(worldXZ).toVar();
+        If(band.g.add(band.b).greaterThan(.35), () => { Return(); });
+        // 2m/像素的净空图只作粗筛。按草根的真实 XZ 对齐地砖，不能把线性插值的边缘也挖掉。
+        If(band.a.greaterThan(0), () => {
+          for(const {paving:{center,right,along,halfWidth,halfLength}} of stops){
+            const d=local.sub(vec2(center.x,center.z));
+            If(abs(dot(d,vec2(right.x,right.z))).lessThan(halfWidth)
+              .and(abs(dot(d,vec2(along.x,along.z))).lessThan(halfLength)),()=>{ Return(); });
+          }
+        });
+      }
+      const charDiff = worldXZ.sub(uniforms.uCharacterWorldPos.xz);
+      const charDist = length(charDiff);
+      // One very small texture lookup per *candidate*, not per vertex or pixel. Leave
+      // short turf on paths, rather than exposing a hard cut or a brown bare strip.
+      const map = uniforms.uClearanceMap;
+      const clear = reference ? float(1) : textureLevel(uniforms.clearanceTexture,
+        worldXZ.sub(map.xy).mul(map.z), float(0)).r.toVar();
       // Terrain
       const terrainHeightFn = getWorldHeight();
-      const th = terrainHeightFn(worldXZ);
-      const tn = getTerrainNormal(terrainHeightFn)(worldXZ);
+      const th = terrainHeightFn(worldXZ).toVar();
       const finalPos = vec3(worldPos.x, worldPos.y.add(th), worldPos.z);
+      // Testing X/W or Y/W at sea level punches holes in the elevated meadows.
+      If(isCloseEnough.not().and(performCulling(finalPos).not()), () => { Return(); });
+      // Use the displaced root, not y=0 or player distance. At 60 m above a
+      // station no blade should draw a disk underneath the train. On a ridge
+      // at that same elevation the nearby grass is still at full density.
+      const rank = hash2to1(globalGridX.add(71), globalGridZ.sub(237));
+      const arrival = hash2to1(globalGridX.add(113), globalGridZ.add(573));
+      const bands = grassBands(finalPos.sub(uniforms.uCameraPosition),rank,arrival);
+      const fade = select(extra,bands.near,bands.mid).toVar();
+      If(fade.lessThanEqual(.002), () => { Return(); });
+      const tn = getTerrainNormal(terrainHeightFn)(worldXZ, th);
 
       // Voronoi / clumping
-      const bladesPerClump = float(uniforms.uClumpSize).div(BLADE_SPACING);
+      const bladesPerClump = float(uniforms.uClumpSize);
 
       const getClumpInfo = (gx: any, gz: any) => {
         const cx = floor(float(gx).div(bladesPerClump));
@@ -268,7 +235,7 @@ export function createGrassCompute(
         return { bestID, secondBestID, centerFactor, toCenter };
       };
 
-      const { bestID, secondBestID, centerFactor, toCenter } = getClumpInfo(globalGridX, globalGridZ);
+      const { bestID, secondBestID, centerFactor, toCenter } = getClumpInfo(local.x, local.y);
       const blendFactor = mix(float(0.5), float(1.0), centerFactor);
 
       const getClumpParams = (idx: any, idy: any) => {
@@ -303,28 +270,27 @@ export function createGrassCompute(
         .add(perBladeHash01.sub(0.5).mul(uniforms.uBladeYaw))
         .add(clumpHash.sub(0.5).mul(uniforms.uClumpYaw).mul(centerFactor));
 
-      // Wind
-      const windStrength01 = calculateWindStrength(worldXZ, uWindDir, uWindScale, uTime, uWindSpeed, uWindStrength);
-      const facingAngle01 = applyWindFacingAndNormalize(baseAngle, windStrength01, uWindDir, uWindFacing);
-      const angleRad = facingAngle01.mul(6.28318);
-      const rotSin = sin(angleRad);
-      const rotCos = cos(angleRad);
+      // Only the reference path computes live FBM wind each frame. The cached tier stores
+      // angle + shortest rotation to wind, so moving and stationary use *identical* gusts.
+      const forest = forestWeightNode(worldXZ).toVar();
+      const wind = reference ? calculateWindStrength(worldXZ, uWindDir, uWindScale, uTime, uWindSpeed, uWindStrength) : forest;
+      const angle = reference ? applyWindFacingAndNormalize(baseAngle, wind, uWindDir, uWindFacing).mul(6.28318) : baseAngle;
+      const delta = atan(uWindDir.y, uWindDir.x).sub(baseAngle);
+      const rotX = reference ? sin(angle) : angle;
+      const rotY = reference ? cos(angle) : atan(sin(delta), cos(delta));
 
       // Character interaction
-      const charXZ = vec2(uniforms.uCharacterWorldPos.x, uniforms.uCharacterWorldPos.z);
-      const charDiff = worldXZ.sub(charXZ);
-      const charDist = length(charDiff);
       const safeCharDir = select(
         charDist.lessThan(float(0.001)),
         vec2(0.0, 0.0),
         charDiff.div(charDist)
       );
-      const pushFactor = smoothstep(uniforms.uCharacterPushRadius, float(0.0), charDist);
+      const pushFactor = oneMinus(smoothstep(float(0), uniforms.uCharacterPushRadius, charDist));
       const activePush = step(float(0.001), pushFactor);
-      const finalPushStrength = pushFactor.mul(uniforms.uCharacterPushAmount).mul(activePush);
+      const finalPushStrength = pushFactor.mul(uniforms.uCharacterPushAmount).mul(activePush).mul(uniforms.uContact);
       const pushVector = safeCharDir.mul(finalPushStrength);
 
-      const data = grassData.element(instanceIndex);
+      const data = grassData.element(gridIndex);
       /* 道具避让（`core/world/keepOut.ts`）。
        *
        * ★ 2026-10-19 改：**只压高度、不压宽度**，而且下限是 8%（`KEEP_H_MIN`）而不是 0。
@@ -334,19 +300,41 @@ export function createGrassCompute(
        *   草茎也不会再穿过石头（8% × 0.6 m ≈ 5 cm）。
        *   宽度保持 1 是安全的：草叶本来就贴地向上长，只要高度够矮，
        *   就不会出现「贴在边界上那一圈头发丝细三角」的闪点问题。 */
-      const keepFactor = keepOutAt(worldXZ, uniforms);
-      const keepHeight = mix(float(0.08), float(1.0), keepFactor);
-      data.get("data0").assign(vec4(finalPos, type));
+      const keepFactor = keepOutAt(local, uniforms);
+      const keepHeight = min(clear, mix(float(KEEP_H_MIN), float(1), keepFactor));
+      const heightScale = mix(float(1), float(FOREST_GRASS_H), forest)
+        .mul(RAIL_ON ? southFieldNode(worldXZ).x.mul(1.24).add(1) : 1);
+      // Shorten grass between the camera and the character's shins without flattening
+      // a circular hole around the player. Bound the effect to the last 1.25 m of sightline.
+      const view = uniforms.uCameraPosition.xz.sub(uniforms.uCharacterWorldPos.xz);
+      const toward = view.div(length(view).max(.001));
+      const shinDist = length(charDiff.sub(toward.mul(dot(charDiff, toward).clamp(0, 1.25))));
+      const shinHeight = reference ? float(1) : float(1).sub(oneMinus(smoothstep(float(.15), float(.91), shinDist)).mul(.6).mul(uniforms.uContact));
+      const scale = min(keepHeight, shinHeight).mul(fade).mul(density);
+      // Keep a readable width near the end; shrinking both axes by the full
+      // fade would make the centre of the transition almost bare. Controls
+      // supply variation about their default means (width .03, height .6).
+      const coverage = select(extra,float(.016/.03),float(1)).mul(GRASS_LAYOUT.width)
+        .mul(bands.distance.mul(select(extra,float(.012),float(.022))).add(1));
+      const widthScale = mix(float(1.0), float(CRATER_GRASS_WIDTH_K), craterWeight).mul(coverage).mul(smoothstep(0,.22,fade));
+      const craterHeight = mix(float(1.0), float(CRATER_GRASS_HEIGHT_K), craterWeight);
+      const regionHeight = finalHeight.mul(select(extra,float(.42/.6),float(.46/.6))).mul(scale).mul(heightScale).mul(craterHeight);
+      // Only floor(type * 3) was read. Use the fractional bits for the root's regional colour.
+      data.get("data0").assign(vec4(finalPos, floor(type.mul(3)).add(craterWeight.mul(.5))));
       data.get("data1").assign(vec4(
-        finalWidth,
-        finalHeight.mul(keepHeight),
-        finalBend,
-        windStrength01
+        finalWidth.mul(widthScale),
+        regionHeight,
+        finalBend.mul(scale).mul(heightScale),
+        wind
       ));
-      data.get("data2").assign(vec4(rotSin, rotCos, clumpSeed01, perBladeHash01));
+      data.get("data2").assign(vec4(rotX, rotY, clumpSeed01, perBladeHash01));
       data.get("data3").assign(vec4(tn.x, tn.z, pushVector.x, pushVector.y));
 
-      buildLODRouting(distToCamera, instanceIndex);
+      const jitter = hash2to1(globalGridX.add(37), globalGridZ.add(51)).mul(2).sub(1);
+      const close = bands.distance.mul(jitter.mul(uniforms.uLODNoiseScale).add(1)).lessThan(lodConfigs[0].maxDistance);
+      If(extra,()=>{
+        If(close,()=>append(lodConfigs[0],gridIndex)).Else(()=>append(lodConfigs[1],gridIndex));
+      }).Else(()=>append(lodConfigs[2],gridIndex));
     });
   });
 
@@ -355,17 +343,21 @@ export function createGrassCompute(
   };
 }
 
-export function createResetDrawBufferCompute(lodConfigs: LODBufferConfig[]) {
+export function createResetDrawBufferCompute(lodConfigs: LODBufferConfig[], tipThin: any) {
   const resetFn = Fn(() => {
+    // The first triangle of the blade plane joins both tip vertices. A positive
+    // taper puts those vertices at the same position, leaving that triangle with no area.
+    const firstIndex = select(tipThin.greaterThan(0), uint(3), uint(0)).toConst();
     lodConfigs.forEach((lodConfig) => {
       const drawBuffer = lodConfig.drawStorage;
-      drawBuffer.get("vertexCount").assign(uint(lodConfig.vertexCount));
+      drawBuffer.get("indexCount").assign(uint(lodConfig.indexCount).sub(firstIndex));
       atomicStore(drawBuffer.get("instanceCount"), uint(0));
-      drawBuffer.get("firstVertex").assign(uint(0));
+      drawBuffer.get("firstIndex").assign(firstIndex);
+      drawBuffer.get("baseVertex").assign(int(0));
       drawBuffer.get("firstInstance").assign(uint(0));
-      drawBuffer.get("offset").assign(uint(0));
     });
   });
 
-  return resetFn().compute(1);
+  // Each reset lane owns one record. The default 64-lane group would also launch lanes past the buffer.
+  return resetFn().compute(1, [1]);
 }

@@ -92,9 +92,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
     DESK_XZ, DESK_YAW, MAILBOX_XZ, MAILBOX_YAW,
 } from '../../core/game/layout';
-import { worldHeightCPU } from '../../core/worldRegions';
+import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 import { QNUM, QSTR } from '../../core/utils/query';
-import { R_VIS, VISR_ON, outsideVis } from '../../core/world/visRadius';
+import { R_VIS, outsideVis } from '../../core/world/visRadius';
 
 /* ══════════════════════════════════════════════════════════════════════════
  * 0. 常量
@@ -551,10 +551,16 @@ export function DeskProps(
            `?visr=0` 关判据 ⇒ 退回改前行为（无剔除，一直画）。
            ⚠️ 只写 `deskRef/mbRef` 这两个 group 的 `visible`，不动父级 `visible` 与
               `mailboxVisible`（那是任务阶段门控，见下面 JSX 的注释）。 */
-        if (VISR_ON) {
-            const cx = state.camera.position.x, cz = state.camera.position.z;
-            if (deskRef.current) deskRef.current.visible = !outsideVis(DESK_XZ[0], DESK_XZ[1], cx, cz, R_VIS);
-            if (mbRef.current) mbRef.current.visible = mailboxVisible && !outsideVis(MAILBOX_XZ[0], MAILBOX_XZ[1], cx, cz, R_VIS);
+        // 子层已包含书桌/信箱的世界坐标，外层只加对应的整周期偏移。
+        const { x: cx, z: cz } = state.camera.position;
+        const desk = deskRef.current, mailbox = mbRef.current;
+        if (desk) {
+            nearestRegionCenter(cx - DESK_XZ[0], cz - DESK_XZ[1], 0, 0, desk.position);
+            desk.visible = !outsideVis(DESK_XZ[0] + desk.position.x, DESK_XZ[1] + desk.position.z, cx, cz, R_VIS);
+        }
+        if (mailbox) {
+            nearestRegionCenter(cx - MAILBOX_XZ[0], cz - MAILBOX_XZ[1], 0, 0, mailbox.position);
+            mailbox.visible = mailboxVisible && !outsideVis(MAILBOX_XZ[0] + mailbox.position.x, MAILBOX_XZ[1] + mailbox.position.z, cx, cz, R_VIS);
         }
         // 呼吸：只写这两份**共享材质**的 opacity，每帧 2 次属性写入，不遍历场景
         // （同 `CollectProps.tsx:801` 的做法）。用 BasicMaterial + 手动呼吸，而不是挂点光源 ——

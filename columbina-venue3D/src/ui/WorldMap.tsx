@@ -14,25 +14,19 @@
  * ① **不再有「图中图」**。上一版在右下角另开一格「会场放大 ±78 m」来放 NPC，
  *    那是地图套地图，撤掉。现在 NPC 点直接画在**这张地图上**。
  *
- * ② **为什么整图上他们看着挤、以及怎么解决**：委托期 15 个 NPC 的真实落点由
- *    `NpcCrowd.npcStandSpots()` 决定，半径 **12–58 m**（按面积均匀散开，不是站成一圈），
- *    而世界是 **768 m** ⇒ 在整图上他们只占中心 **48 px** 的一小团。这不是位置算错，
- *    是尺度：会场草坪半径才 62 m（`core/worldRegions.ts`）。想在小地图上分辨谁在哪，
- *    唯一诚实的办法是**把视野收到会场**，而不是把点画得更大（那样位置就是假的）。
- *
- *    所以本组件有 `venue` / `world` 两档视野，按 **V** 切换：
- *      · `venue`（缺省）= 会场 ±80 m，每 texel 0.25 m，15 人一目了然；
- *      · `world`         = 全世界 768 m，每 texel 2.4 m，看整体地形与月球坑。
+ * ② 所有委托人使用实际站位，按 **V** 切换两档视野：
+ *      · `world`（缺省）= 全世界 768 × 544 m，每 texel 2 m，北界 -384 m；
+ *      · `venue`         = 会场 ±80 m，每 texel 0.25 m，只标出范围内的 NPC。
  *    两档都是**一张地图**，只是相机远近不同 —— 不是两张图拼在一起。
  *
  * ── 实现要点 ──────────────────────────────────────────────────────────
  * · 地图内容由 `core/worldMapBake.ts` 烘到离屏 canvas 并**常驻**（`bakes`），
  *   每次开图/切视野再贴到可见 canvas 上（修 BUG 的关键，见下）；
  * · `venue` 视角按 0.25 m/texel **单独重烘一块**（`bakeMapRegion`），
- *   不是把 2.4 m/texel 的整图拉大 10 倍（那样是马赛克）；只在第一次切过去时烘，约 0.5 s；
+ *   不直接拉大整图；只在第一次切过去时烘，约 0.5 s；
  * · 指针/坐标每帧用 rAF 更新，走的是 `ui/minimapState.ts`（和左上角小地图同一个数据源，
  *   不进 zustand —— 否则每秒 60 次 React 重渲染）；
- * · 世界是**环面**（`WORLD_SIZE = 768`），所以坐标行仍折回基本域 `[0, 768)`。
+ * · 世界是**环面**，坐标行同时显示玩家的绝对位置和地图基本域内的位置。
  *
  * ── 第五十六轮修掉的 BUG ───────────────────────────────────────────────
  * 「第一次开有图，关了再开一片空白」。根因是 `if (!open) return null` 会把 canvas 从
@@ -42,25 +36,27 @@
  */
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { bakeMapRegion, bakeWorldMapAsync, MAP_RES, VENUE_MAP_RES } from '../core/worldMapBake';
-import { WORLD_SIZE } from '../core/worldWrap';
+import { bakeMapRegion, bakeWorldMapAsync, mapPercent, MAP_WIDTH, MAP_HEIGHT, MAP_M_PER_PX, VENUE_MAP_RES } from '../core/worldMapBake';
+import { tdiff, tdiffZ, wrapZ, WORLD_DEPTH, WORLD_SIZE } from '../core/worldWrap';
+import { southWeight } from '../core/world/south';
 import { minimapState } from './minimapState';
 import { getNpcMarks, npcMarkLayout, subscribeNpcMarks } from './npcMapState';
 import { QNUM, QSTR } from '../core/utils/query';
+import { RAIL_ON, railSamples, stops } from '../core/world/railway';
+import { COASTS, coastAt } from '../core/world/coasts';
+import { POND_CX, POND_CZ } from '../core/world/waterState';
 
-/** DOM 里的显示边长（px）。太大在小屏上放不下，所以用 `min(76vh, 76vw)` 夹一下。 */
-const BOX = 640;
-
-/** 会场视野的半宽（米）。15 个 NPC 落在 r = 12–58 m，草坪半径 62 m，80 给边缘留余量。 */
+/** 会场草坪半径 62 m，80 给边缘留余量。 */
 const VENUE_HALF_M = 80;
 
 type ViewId = 'venue' | 'world';
 
 interface ViewSpec {
-    /** 视野半宽（米）。 */
-    half: number;
-    /** 烘这张视野用的分辨率。 */
-    res: number;
+    /** 仅正方形会场近景以原点为中心；整图用两轴各自的基本域。 */
+    half?: number;
+    width: number;
+    height: number;
+    boxWidth: number;
     /** 标题行。 */
     title: string;
     /** 每 texel 多少米（给用户看的「每格」）。 */
@@ -70,25 +66,20 @@ interface ViewSpec {
 const VIEWS: Record<ViewId, ViewSpec> = {
     venue: {
         half: VENUE_HALF_M,
-        res: VENUE_MAP_RES,
+        width: VENUE_MAP_RES, height: VENUE_MAP_RES, boxWidth: VENUE_MAP_RES,
         title: `会场 · 半径 ${VENUE_HALF_M} m`,
         cell: `${((VENUE_HALF_M * 2) / VENUE_MAP_RES).toFixed(2)} m`,
     },
     world: {
-        half: WORLD_SIZE / 2,
-        res: MAP_RES,
-        title: `世界种子平面 ${WORLD_SIZE} × ${WORLD_SIZE} m`,
-        cell: `${(WORLD_SIZE / MAP_RES).toFixed(1)} m`,
+        width: MAP_WIDTH, height: MAP_HEIGHT, boxWidth: MAP_WIDTH * 2,
+        title: `世界种子平面 ${WORLD_SIZE} × ${WORLD_DEPTH} m`,
+        cell: `${MAP_M_PER_PX} m`,
     },
 };
-
-/** 世界坐标 → 当前视野内的百分比（视野左/上是 `-half`）。 */
-const pctOf = (v: number, half: number) => ((v + half) / (half * 2)) * 100;
 
 export function WorldMap() {
     // ?map=1 一进页面就把地图摊开（无头截图脚本要用；平时按 M 开）
     const [open, setOpen] = useState(() => QNUM('map', 0)! > 0);
-    // ?mapview=world 一进来就用整图视野（缺省是会场视野）
     /* ★ 2026-11-02 第五十七轮：NPC 已撒到 r 70~250 m，缺省必须看**整图**才找得到人；
      *   会场视野改成按 V 才切过去的近景。`?mapview=venue` 可强制一进来就用会场视野。 */
     const [view, setView] = useState<ViewId>(() => (QSTR('mapview') === 'venue' ? 'venue' : 'world'));
@@ -100,6 +91,15 @@ export function WorldMap() {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const markerRef = useRef<HTMLDivElement | null>(null);
     const coordRef = useRef<HTMLDivElement | null>(null);
+    const spec = VIEWS[view];
+    const [displayWidth, setDisplayWidth] = useState(spec.boxWidth);
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!open || !canvas) return;
+        const observer = new ResizeObserver(([entry]) => setDisplayWidth(entry.contentRect.width));
+        observer.observe(canvas);
+        return () => observer.disconnect();
+    }, [open]);
 
     /** NPC 位置（`GameLayer` 写、本组件读）。没有 NPC 的阶段是空数组。 */
     const marks = useSyncExternalStore(subscribeNpcMarks, getNpcMarks);
@@ -110,7 +110,7 @@ export function WorldMap() {
      * 光按序号奇偶上下错开仍会叠字（用户 m01811 截图上 派蒙/琳妮特、那维莱特/香菱 都压在一起）。
      * 这里做一次**贪心排布**：每个名字按「右侧、左侧、再上下推」的顺序试位置，
      * 取第一个与已占矩形（含所有圆点）都不相交的；全撞就退回第一个能放进框里的。
-     * 坐标用地图像素（BOX = 640），与实际显示尺寸成比例，缩窗口也不会错位。 */
+     * 名字字号固定，用实际显示像素避让，整图不可假定宽高相同。 */
     const labelPlan = useMemo(() => {
         const plan = new Map<string, { side: 'left' | 'right'; dy: number }>();
         if (marks.length === 0) return plan;
@@ -120,9 +120,16 @@ export function WorldMap() {
         const nameW = (s: string) => s.length * 10 + 2; // 10 px 字号，CJK 一字约 10 px
         const hit = (b: R) =>
             taken.some((o) => b.x0 < o.x1 + 1 && b.x1 + 1 > o.x0 && b.y0 < o.y1 + 1 && b.y1 + 1 > o.y0);
-        const halfNow = VIEWS[view].half;
-        const cxOf = (x: number) => (pctOf(x, halfNow) / 100) * BOX;
-        const cyOf = (z: number) => (pctOf(z, halfNow) / 100) * BOX;
+        const displayHeight = displayWidth * spec.height / spec.width;
+        const cxOf = (x: number) => mapPercent(x, 'x', spec.half) / 100 * displayWidth;
+        const cyOf = (z: number) => mapPercent(z, 'z', spec.half) / 100 * displayHeight;
+        const reserveLabel = (x: number, z: number, name: string) => {
+            const cx = cxOf(x), cy = cyOf(z), w = name.length * 7;
+            taken.push({x0:cx-w, x1:cx+w, y0:cy-8, y1:cy+8});
+        };
+        reserveLabel(0, 0, '会场');
+        reserveLabel(POND_CX, POND_CZ, '月球');
+        if (RAIL_ON) for (const s of stops) reserveLabel(s.bell.x, s.bell.z, `◆ ${s.name}`);
         // 圆点先占位：8 px 见方，中心对齐点
         for (const m of marks) {
             const cx = cxOf(m.x), cy = cyOf(m.z);
@@ -138,7 +145,7 @@ export function WorldMap() {
                 for (const side of (['right', 'left'] as const)) {
                     const x0 = side === 'right' ? cx + 8 : cx - 8 - w;
                     const box: R = { x0, y0: cy + dy, x1: x0 + w, y1: cy + dy + NAME_H };
-                    if (box.x0 < 1 || box.x1 > BOX - 1) continue;
+                    if (box.x0 < 1 || box.x1 > displayWidth - 1 || box.y0 < 1 || box.y1 > displayHeight - 1) continue;
                     if (!hit(box)) { chosen = { side, dy, box }; break; }
                     if (!fallback) fallback = { side, dy, box };
                 }
@@ -148,10 +155,7 @@ export function WorldMap() {
             if (pick) { taken.push(pick.box); plan.set(m.id, { side: pick.side, dy: pick.dy }); }
         }
         return plan;
-    }, [marks, view]);
-
-    const spec = VIEWS[view];
-    const half = spec.half;
+    }, [marks, spec, displayWidth]);
 
     /* ── 探针（无头验收用，与 `__game` / `__npc` 同一套约定）─────────────
      * `ink()` 是「关了再开还显示不显示」的机器判据：读可见 canvas 里非空像素占比，
@@ -258,15 +262,13 @@ export function WorldMap() {
             const h = VIEWS[viewRef.current].half;
             const mx = markerRef.current;
             if (mx) {
-                /* 用百分比而不是 px：地图盒子的实际边长是 `min(640px, 76vh, 76vw)`，
-                 * 写死 640 会在小屏/窗口变小时把指针推歪。
-                 * 会场视野下玩家可能站在视野外（月球坑）⇒ 贴到边上并变淡，用方向暗示位置。 */
-                const rawX = pctOf(st.x, h);
-                const rawZ = pctOf(st.z, h);
-                const off = rawX < 2 || rawX > 98 || rawZ < 2 || rawZ > 98;
+                // 整图在真实边界折回；仅在会场近景里把视野之外的玩家贴边并变淡。
+                const rawX = mapPercent(st.x, 'x', h);
+                const rawZ = mapPercent(st.z, 'z', h);
+                const off = h !== undefined && (rawX < 0 || rawX > 100 || rawZ < 0 || rawZ > 100);
                 mx.style.display = 'block';
-                mx.style.left = `${Math.min(98, Math.max(2, rawX))}%`;
-                mx.style.top = `${Math.min(98, Math.max(2, rawZ))}%`;
+                mx.style.left = `${off ? Math.min(98, Math.max(2, rawX)) : rawX}%`;
+                mx.style.top = `${off ? Math.min(98, Math.max(2, rawZ)) : rawZ}%`;
                 mx.style.opacity = off ? '0.4' : '1';
                 // 地图上：+X 向右、+Z 向下 ⇒ 与屏幕坐标同向，不用翻转。
                 // `yaw` 定义：0 = 正北（世界 -Z），顺时针为正 ⇒ CSS 的 rotate 就是它。
@@ -274,13 +276,15 @@ export function WorldMap() {
             }
             const cd = coordRef.current;
             if (cd) {
-                const wx = ((st.x % WORLD_SIZE) + WORLD_SIZE) % WORLD_SIZE;
-                const wz = ((st.z % WORLD_SIZE) + WORLD_SIZE) % WORLD_SIZE;
-                const outX = Math.abs(st.x) > h || Math.abs(st.z) > h;
-                cd.textContent = `X ${st.x.toFixed(0)}  Z ${st.z.toFixed(0)}　`
-                    + `（环面格 ${wx.toFixed(0)}, ${wz.toFixed(0)} / ${WORLD_SIZE}）　`
-                    + `${st.hour.toFixed(1)} 时　${st.region === 'moon' ? '月球' : '会场'}`
-                    + (outX ? '　·　你在当前视野外（按 V 看整图）' : '');
+                // 先折回再读当前米格，避免剩 0.5 m 时读数先于指针跳到地图另一边。
+                const wx = Math.floor(tdiff(st.x, 0));
+                const wz = Math.floor(wrapZ(st.z));
+                const out = h !== undefined && (Math.abs(tdiff(st.x,0)) > h || Math.abs(tdiffZ(st.z,0)) > h);
+                const area = coastAt(st.x,st.z)?.name ?? (southWeight(st.x,st.z) > .5 ? '草原' : st.region === 'moon' ? '月球' : '会场');
+                cd.textContent = `X ${Math.floor(st.x)}  Z ${Math.floor(st.z)}　`
+                    + `（图上 ${wx}, ${wz}）　`
+                    + `${st.hour.toFixed(1)} 时　${area}`
+                    + (out ? '　·　你在当前视野外（按 V 看整图）' : '');
             }
             raf = requestAnimationFrame(step);
         };
@@ -291,7 +295,8 @@ export function WorldMap() {
     if (!open) return null;
 
     const other: ViewId = view === 'venue' ? 'world' : 'venue';
-    const px = (v: number) => pctOf(v, half);
+    const px = (v: number) => mapPercent(v, 'x', spec.half);
+    const py = (v: number) => mapPercent(v, 'z', spec.half);
     const insideView = (v: number) => v >= 0 && v <= 100;
 
     return (
@@ -321,8 +326,9 @@ export function WorldMap() {
             {/* 地图本体：canvas 按像素放大，用一个 aspect 盒把点/指针盖在上面 */}
             <div style={{
                 position: 'relative',
-                width: `min(${BOX}px, 76vh, 76vw)`,
-                aspectRatio: '1 / 1',
+                width: `min(${spec.boxWidth}px, ${76 * spec.width / spec.height}vh, 92vw)`,
+                aspectRatio: `${spec.width} / ${spec.height}`,
+                flexShrink: 0,
                 border: '1px solid rgba(155, 202, 186, 0.35)',
                 borderRadius: 6,
                 overflow: 'hidden',
@@ -330,29 +336,34 @@ export function WorldMap() {
             }}>
                 <canvas
                     ref={canvasRef}
-                    width={spec.res}
-                    height={spec.res}
+                    width={spec.width}
+                    height={spec.height}
                     style={{ width: '100%', height: '100%', display: 'block', imageRendering: 'pixelated' }}
                 />
 
+                {RAIL_ON && <>
+                    <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%'}}>
+                        <polyline points={railSamples.map((p: { x: number; z: number }) => `${px(p.x)},${py(p.z)}`).join(' ')} stroke="#f8dd9b" vectorEffect="non-scaling-stroke" strokeWidth="2.7" fill="none"/>
+                    </svg>
+                    {stops.map(s=>{
+                        const x=px(s.bell.x),y=py(s.bell.z);
+                        return insideView(x)&&insideView(y)?<Label key={s.name} left={x} top={y} text={`◆ ${s.name}`} tone="#ffe6a4"/>:null;
+                    })}
+                </>}
                 {/* 区域标注（视野外的自动不画） */}
-                {insideView(px(0)) && insideView(px(0)) && (
-                    <Label left={px(0)} top={px(0)} text="会场" tone="#ffd9a8" />
+                {view === 'world' && COASTS.map(c=><Label key={c.name} left={px(c.cx)} top={py(c.cz)} text={c.name} tone="#ecfbff"/>)}
+                {insideView(px(0)) && insideView(py(0)) && (
+                    <Label left={px(0)} top={py(0)} text="会场" tone="#ffd9a8" />
                 )}
-                {insideView(px(-196)) && (
-                    <Label left={px(0)} top={px(-196)} text="月球" tone="#cfd6e6" />
+                {insideView(px(POND_CX)) && insideView(py(POND_CZ)) && (
+                    <Label left={px(POND_CX)} top={py(POND_CZ)} text="月球" tone="#cfd6e6" />
                 )}
 
                 {/* ── NPC 位置（直接画在这张地图上，不是另开一格）── */}
                 {marks.map((m) => {
                     const left = px(m.x);
-                    const top = px(m.z);
+                    const top = py(m.z);
                     if (!insideView(left) || !insideView(top)) return null;
-                    /* 名字只在会场视野里画：整图上 15 个人只占中心 48 px，
-                     * 名字必然叠成一团，画了反而看不清点在哪。 */
-                    /* 两个视野都画名字：NPC 撒开之后整图上人和人隔 100~200 px，名字放得开
-                     *（避让见上面的 labelPlan）。 */
-                    const showName = true;
                     /* 名字位置由上面的 `labelPlan` 贪心算出（避让圆点与别的名字）。 */
                     const slot = labelPlan.get(m.id);
                     const nameStyle: CSSProperties = {
@@ -380,7 +391,7 @@ export function WorldMap() {
                                 background: '#ffd9a8',
                                 boxShadow: '0 0 0 1px rgba(0,0,0,0.9), 0 0 6px rgba(255,217,168,0.85)',
                             }} />
-                            {showName && <div style={nameStyle}>{m.name}</div>}
+                            <div style={nameStyle}>{m.name}</div>
                         </div>
                     );
                 })}
@@ -389,7 +400,7 @@ export function WorldMap() {
                 <div
                     ref={markerRef}
                     style={{
-                        position: 'absolute', left: '50%', top: '50%', width: 0, height: 0,
+                        position: 'absolute', display: 'none', width: 0, height: 0,
                         willChange: 'transform',
                     }}
                 >
@@ -411,6 +422,7 @@ export function WorldMap() {
             <div style={{ marginTop: 8, fontSize: 12, opacity: 0.55, lineHeight: 1.7, textAlign: 'center' }}>
                 <span style={{ display: 'inline-block', width: 12, height: 12, background: '#93372c', verticalAlign: -2, marginRight: 4 }} />林地
                 <span style={{ display: 'inline-block', width: 12, height: 12, background: '#6e363c', verticalAlign: -2, margin: '0 4px 0 14px' }} />密林
+                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#58a55c', verticalAlign: -2, margin: '0 4px 0 14px' }} />草原
                 <span style={{ display: 'inline-block', width: 12, height: 12, background: '#8f3c1a', verticalAlign: -2, margin: '0 4px 0 14px' }} />会场
                 <span style={{ display: 'inline-block', width: 12, height: 12, background: '#8a8a92', verticalAlign: -2, margin: '0 4px 0 14px' }} />月球
                 <span style={{ display: 'inline-block', width: 12, height: 12, background: '#c8a06a', verticalAlign: -2, margin: '0 4px 0 14px' }} />石板路
@@ -431,7 +443,7 @@ function Label({ left, top, text, tone }: { left: number; top: number; text: str
             position: 'absolute',
             left: `${left}%`, top: `${top}%`,
             transform: 'translate(-50%, -50%)',
-            fontSize: 13, fontWeight: 700, letterSpacing: 1,
+            fontSize: 13, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap',
             color: tone, textShadow: '0 0 6px rgba(0,0,0,0.95), 0 1px 2px rgba(0,0,0,1)',
             pointerEvents: 'none', userSelect: 'none',
         }}>{text}</div>

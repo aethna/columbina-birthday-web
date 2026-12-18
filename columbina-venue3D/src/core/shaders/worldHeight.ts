@@ -19,11 +19,16 @@
 
 import {
     Fn,
+    If,
+    cameraPosition,
+    positionWorld,
     float,
     vec2,
     vec3,
+    vec4,
     length,
     max,
+    min,
     mix,
     smoothstep,
     step,
@@ -31,7 +36,8 @@ import {
     clamp,
     mx_noise_float,
     mx_cell_noise_float,
-    mx_fractal_noise_float,
+    texture,
+    textureLevel,
     // ⚠️ MaterialX 噪声**必须逐个显式 import**：忘了引就是运行期 `ReferenceError`，
     // 而 vite 只转译不做类型检查 ⇒ 一路静默到「地面整个不见了」。
     // 2026-10-08 因为漏掉 `mx_worley_noise_float` 踩过一次（`?caustic=1` 时 `Terrain`
@@ -41,14 +47,49 @@ import {
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { getTerrainHeight } from './terrainHelpers';
-import { uTerrainAmp, uTerrainFreq, uTerrainSeed } from './uniforms';
-import { REGION_BY_ID, CRATERS, MICRO_WAVES, RIM_VAR, RIM_JAG_AMP, RIM_SCALE, WILD_BLEND_OUT, WILD_BLEND_IN, FOREST_BLEND_OUT, FOREST_BLEND_IN, CRATER_FLOOR_ON, CRATER_FLAT_ON, CRATER_FLAT_R, CRATER_FLAT_SEAM_M, CRATER_LEGACY_D, CRATER_GRAIN_ON, CF_IN, CF_OUT, CF_WALL_OUT, CF_WALL_EDGE, CRATER_WALL_ON, CRATER_BLUE_ON, CRATER_WALLBLUE_ON, CRATER_LEVEL, CRATER_GRASS_ON, SHIP_GRASS_A, SHIP_GRASS_B, SHIP_GRASS_YAW, SHIP_GRASS_FADE, POND_R_IN, POND_R_OUT, POND_TRENCH_D, POND_EDGE_SOFT_M, POND_FLAT_IN_M, POND_FLAT_RAMP_M, POND_FLAT_OUT_M, POND_FLAT_FADE_M, POND_FLAT_Y, type CraterDef, type RegionDef } from '../worldRegions';
-// 伪大世界（环形地图）：丘陵改成严格周期 WorldSize = 768 m 的平面波叠加。
+import { uTerrainAmp, uTerrainFreq, uTerrainSeed, uSunDir, uSkyBlend } from './uniforms';
+import { VENUE } from '../venuePalette';
+import { REGION_BY_ID, CRATERS, MICRO_WAVES, RIM_VAR, RIM_JAG_AMP, RIM_SCALE, WILD_BLEND_OUT, WILD_BLEND_IN, FOREST_BLEND_OUT, FOREST_BLEND_IN, CRATER_FLOOR_ON, CRATER_FLAT_ON, CRATER_FLAT_R, CRATER_FLAT_SEAM_M, CRATER_LEGACY_D, CF_IN, CF_OUT, CF_WALL_OUT, CF_WALL_EDGE, CRATER_WALL_ON, CRATER_BLUE_ON, CRATER_WALLBLUE_ON, CRATER_LEVEL, CRATER_GRASS_ON, SHIP_GRASS_A, SHIP_GRASS_B, SHIP_GRASS_YAW, SHIP_GRASS_FADE, POND_R_IN, POND_R_OUT, POND_TRENCH_D, POND_EDGE_SOFT_M, POND_FLAT_IN_M, POND_FLAT_RAMP_M, POND_FLAT_OUT_M, POND_FLAT_FADE_M, POND_FLAT_Y, type CraterDef, type RegionDef } from '../worldRegions';
+// 伪大世界：母本地貌不做缩放，只有南缘用平滑混合接上北缘。
 // ⚠️ 波表里的幅值**已经含 WILD_AMP/WILD_AMP2**，别在外面再乘一次。
-import { WORLD_SIZE, WILD_WAVES_L, WILD_WAVES_M, type Wave } from '../worldWrap';
+import { BASE_EDGE_M, WORLD_SIZE, WORLD_DEPTH, WORLD_NORTH, WORLD_SOUTH, WAVE_JOIN_Z, WILD_WAVES_L, WILD_WAVES_M, type Wave } from '../worldWrap';
+import { ranges, minerals, SIDE, ROWS, VALLEY_RELIEF } from '../world/ranges';
+import { makeRockTile, ROCK_TILE_METRES } from '../textures/rockDetailPixels';
+import { coastField, COASTS, HALF, SIDE as TILE_SIDE, STRIDE, STEPS, ZERO } from '../world/coasts';
+import { RAIL_ON } from '../world/railway';
+import { courts, SHORE_RADIUS, sites } from '../world/moonSites';
+
+export const rangeTexture = new THREE.DataTexture(ranges, SIDE, ROWS);
+export const mineralTexture = new THREE.DataTexture(minerals, SIDE, ROWS);
+// One filtered, single-channel relief tile for the near slopes, rock batches and path.
+export const rockTile = new THREE.DataTexture(makeRockTile(),256,256,THREE.RedFormat);
+rockTile.name='岩层细纹';
+rockTile.wrapS=rockTile.wrapT=THREE.RepeatWrapping;
+rockTile.generateMipmaps=true;
+rockTile.minFilter=THREE.LinearMipmapLinearFilter;
+rockTile.magFilter=THREE.LinearFilter;
+rockTile.needsUpdate=true;
+mineralTexture.wrapS = mineralTexture.wrapT = THREE.RepeatWrapping;
+mineralTexture.minFilter = mineralTexture.magFilter = THREE.LinearFilter;
+mineralTexture.needsUpdate = true;
+rangeTexture.wrapS = rangeTexture.wrapT = THREE.RepeatWrapping;
+rangeTexture.minFilter = rangeTexture.magFilter = THREE.LinearFilter;
+rangeTexture.needsUpdate = true;
+function rangeUV(xz: any) {
+    // (0,0) 对应首个 texel 中心，两个方向均为 2 m/texel，不加地图显示偏移。
+    return xz.add(1).div(vec2(WORLD_SIZE, WORLD_DEPTH));
+}
+export function rangeNode(xz: any): any {
+    return textureLevel(rangeTexture, rangeUV(xz), float(0));
+}
 // 渲染距离的**唯一真值**（`R_VIS = 40`）。本轮只消费、不改数值；`?visr=` 仍然由它解析。
 import { R_VIS } from '../world/visRadius';
 import { QNUM } from '../utils/query';
+import {
+    LAKE_ON, MOON_FOREST_R, POND_CLEARANCE, POND_DEEP_EXTRA,
+    POND_SHALLOW_R, POND_DEEP_IN, POND_DEEP_OUT, POND_BEACH_R, POND_DRY_LIP_HEIGHT,
+    FORD_X, FORD_Z, FORD_HALF_WIDTH, FORD_FADE,
+} from '../worldRegions';
 
 /** 十六进制色 → TSL vec3（线性空间由材质的 colorSpace 处理，这里给的是 sRGB 分量） */
 export function hexToVec3(hex: string): any {
@@ -122,20 +163,67 @@ export function grassHeightScaleNode(xz: any): any {
     return mix(float(1), float(FOREST_GRASS_H), forestWeightNode(xz));
 }
 
-/** 某个区域在 xz 上的权重，恒在 [0,1]。与 `worldRegions.regionWeight` 同式。 */
-/**
- * 环面有向差 —— `worldWrap.tdiff` 的 GPU 孪生（伪大世界 / 地图拼接）。
- * ⚠️ 用 `round()` 而不是 `floor()`：`floor` 会在折返线上把差值多跳一个 `W`，
- *    而 `round` 拿到的是「最近的那一份」，与 CPU 的 `tdiff` 定义逐字一致。
- */
-function tdiffNode(a: any, b: number): any {
+/** 环面有向差：按轴取最近副本，floor(x+.5) 与 JS 的 Math.round 在半周期处也一致。 */
+function tdiffNode(a: any, b: number, period = WORLD_SIZE): any {
     const d = a.sub(float(b));
-    return d.sub(float(WORLD_SIZE).mul(d.div(float(WORLD_SIZE)).round()));
+    return d.sub(float(period).mul(d.div(period).add(.5).floor()));
+}
+
+export function localWorldNode(xz: any) {
+    const z = xz.y.sub(xz.y.sub(WORLD_NORTH).div(WORLD_DEPTH).floor().mul(WORLD_DEPTH));
+    return vec2(tdiffNode(xz.x, 0), z);
+}
+
+// 远地 12×16 m 三角可从山坡深插进平面；只在 144 边形的内切圆以内让位。
+export function courtTerrainMask(xz:any) {
+    const local=localWorldNode(xz);
+    const d=courts.map(p=>length(vec2(local.x.sub(p.x),local.y.sub(p.z))));
+    return step(float(SHORE_RADIUS-.03),min(d[0],d[1]));
+}
+
+/** 非周期 MaterialX 微细节的统一边缘遮罩；输入必须是基本域坐标。 */
+export function baseDetailWeightNode(local: any) {
+    const edge = min(float(WORLD_SIZE / 2).sub(local.x.abs()), min(local.y.sub(WORLD_NORTH), float(WORLD_SOUTH).sub(local.y)));
+    return smoothstep(0, BASE_EDGE_M, edge);
+}
+
+const atlas = new THREE.DataTexture(coastField,STRIDE,TILE_SIDE);
+atlas.minFilter=atlas.magFilter=THREE.LinearFilter;
+atlas.needsUpdate=true;
+// 原点两侧的海分放图集左右两半。域外跳过纹理访问；显式 LOD 兼容顶点、片元和草地计算。
+export const coastNode = Fn(([xz]: [any]) => {
+    const x=tdiffNode(xz.x,0).toVar(), dz=tdiffNode(xz.y,COASTS[0].cz,WORLD_DEPTH).toVar();
+    const east=x.greaterThan(0);
+    const dx=x.sub(east.select(COASTS[1].cx,COASTS[0].cx)).toVar();
+    const field=vec4(0).toVar();
+    If(max(dx.abs(),dz.abs()).lessThan(HALF-1),()=>{
+        const p=vec2(dx.add(east.select(TILE_SIDE,0)),dz).add(HALF+.5);
+        field.assign(textureLevel(atlas,p.div(vec2(STRIDE,TILE_SIDE)),float(0)));
+    });
+    return field;
+});
+export const bedNode = (field:any) => field.r.mul(255).sub(ZERO).div(STEPS);
+
+// 和海床相同的 66–79m 衰减。禁草与远景压色只需要半径，不读图集。
+export function coastLandMaskNode(xz:any) {
+    const dx=tdiffNode(xz.x,0).abs().sub(COASTS[1].cx);
+    const dz=tdiffNode(xz.y,COASTS[0].cz,WORLD_DEPTH);
+    return smoothstep(float(66),float(HALF-1),length(vec2(dx,dz)));
+}
+
+function coastColor(xz:any,ground:any) {
+    const field=coastNode(xz).toVar(), h=bedNode(field);
+    const west=mix(hexToVec3('#ffdfc7'),hexToVec3('#f598dd'),field.b);
+    const east=mix(hexToVec3('#9ee4df'),hexToVec3('#fff1ad'),field.b);
+    const sand=mix(west,east,field.a);
+    const stone=mix(hexToVec3('#7165a4'),hexToVec3('#cbbfee'),field.b);
+    const coast=mix(sand,stone,smoothstep(.85,2.2,h)).mul(field.b.mul(.38).add(.85));
+    return mix(ground,coast,field.g);
 }
 
 /** 到区域中心的**环面**距离（米）。三个权重函数共用。 */
 function regionDistNode(xz: any, def: RegionDef): any {
-    return length(vec2(tdiffNode(xz.x, def.cx), tdiffNode(xz.y, def.cz)));
+    return length(vec2(tdiffNode(xz.x, def.cx), tdiffNode(xz.y, def.cz, WORLD_DEPTH)));
 }
 
 export function regionWeightNode(xz: any, def: RegionDef): any {
@@ -165,7 +253,12 @@ export function craterFloorWeightNode(xz: any): any {
 /** 到 `CRATERS[0]` 圆心的水平**环面**距离（米）。 */
 function craterDistNode(xz: any): any {
     const c: CraterDef = CRATERS[0];
-    return length(vec2(tdiffNode(xz.x, c.x), tdiffNode(xz.y, c.z)));
+    return length(vec2(tdiffNode(xz.x, c.x), tdiffNode(xz.y, c.z, WORLD_DEPTH)));
+}
+
+/** 月湖有同高度场的远岸补片；不让近盘在高机位下单独淡成天空色。 */
+export function lakeGroundFadeMaskNode(xz: any): any {
+    return smoothstep(float(POND_R_OUT), float(POND_FLAT_OUT_M + POND_FLAT_FADE_M), craterDistNode(xz));
 }
 
 /**
@@ -194,7 +287,13 @@ export function craterBlueWeightNode(xz: any): any {
     if (!CRATER_BLUE_ON) return float(0);
     const floor = craterFloorWeightNode(xz);
     if (!CRATER_WALLBLUE_ON) return floor;
-    return max(floor, craterWallWeightNode(xz));
+    const island = max(floor, craterWallWeightNode(xz));
+    if (!LAKE_ON || !CRATER_FLOOR_ON) return island;
+    // 扩到水下，避免半透明湖面透出原先的红色草地基底。
+    const r = craterDistNode(xz);
+    const lake = smoothstep(float(POND_R_IN - 1), float(POND_R_IN), r)
+        .mul(float(1).sub(smoothstep(float(POND_R_OUT), float(POND_R_OUT + POND_CLEARANCE), r)));
+    return max(island, lake);
 }
 
 /**
@@ -219,7 +318,7 @@ export function moonShadeWeightNode(xz: any): any {
 export function shipGrassZoneNode(xz: any): any {
     const c: CraterDef = CRATERS[0];
     const dx = tdiffNode(xz.x, c.x);
-    const dz = tdiffNode(xz.y, c.z);
+    const dz = tdiffNode(xz.y, c.z, WORLD_DEPTH);
     const cs = Math.cos(-SHIP_GRASS_YAW);
     const sn = Math.sin(-SHIP_GRASS_YAW);
     /* 世界 → 船体局部（逆旋转）：局部 X = 展向、局部 Z = 船长方向。 */
@@ -239,14 +338,22 @@ export function shipGrassZoneNode(xz: any): any {
  *    闸门贴着区域外缘收口 ⇒ 草一路铺到真正踏进场景为止。
  *
  *  ⚠️⚠️ 2026-10-17 修：这里原来写的是**裸差** `xz.sub(def.cx/cz)`，没有走环面差。
- *    伪大世界把世界以 `WORLD_SIZE = 768 m` 环绕复制，月球副本落在 `(0, +572)` / `(0, -964)`；
+ *    伪大世界按 X、Z 各自周期复制，月球副本落在 `(0, +348)` / `(0, -740)`；
  *    在副本上裸差算出几百米 ⇒ 闸门恒开（= 1）⇒ 那里「高度是平的月面、草却长满」，
  *    而决定高度/颜色的 `regionWeightNode` 走的是 `tdiff`（= 0），两者直接矛盾。
  *    现在统一走 `regionDistNode`（内部就是 `tdiffNode`），与 `regionWeightNode` /
  *    `wildWeightNode` / `forestWeightNode` 用同一套距离定义 —— 一份真值。 */
 export function regionGateNode(xz: any, def: RegionDef): any {
     const d = regionDistNode(xz, def);
-    return smoothstep(float(def.r - 12), float(def.r), d);
+    return smoothstep(float(def.r - REGION_GATE_WIDTH), float(def.r), d);
+}
+
+export const REGION_GATE_WIDTH = 12;
+
+export function insideMoonGrassCullRadius(xz: any, radius: any): any {
+    const moon = REGION_BY_ID.moon;
+    const relative = vec2(tdiffNode(xz.x, moon.cx), tdiffNode(xz.y, moon.cz, WORLD_DEPTH));
+    return relative.dot(relative).lessThan(radius.mul(radius));
 }
 
 /* ===== 无主地带（森林）的大尺度丘陵 —— `worldRegions.wildWeight / wildShapeCPU` 的 GPU 孪生 =====
@@ -279,7 +386,7 @@ export function forestWeightNode(xz: any): any {
     const dv = regionDistNode(xz, v);
     const dm = regionDistNode(xz, m);
     const gv = smoothstep(float(v.r + FOREST_BLEND_OUT), float(v.r + FOREST_BLEND_IN), dv);
-    const gm = smoothstep(float(m.r + FOREST_BLEND_OUT), float(m.r + FOREST_BLEND_IN), dm);
+    const gm = smoothstep(float(MOON_FOREST_R + FOREST_BLEND_OUT), float(MOON_FOREST_R + FOREST_BLEND_IN), dm);
     return gv.mul(gm);
 }
 
@@ -306,13 +413,25 @@ function periodicWavesNode(xz: any, waves: readonly Wave[]): any {
 
 /**
  * 丘陵形状（米），未乘权重。
- * ★ 2026-10-11：换成 `periodicWavesNode` —— **严格以 `WORLD_SIZE = 768 m` 为周期**，
- *   地图接缝才严丝合缝（推导见 `core/worldWrap.ts` 文件头）。
+ * 接缝区按 CPU 的 `periodicWaves` 混合两组波值。不要缩放 Z，避免原有山谷整体移位。
  * ⚠️ `WILD_WAVES_L / WILD_WAVES_M` 的幅值**已含 `WILD_AMP 12` / `WILD_AMP2 3`**，
  *   这里**绝不能再乘一次**（乘了就成 ±39 m 的山）。
  */
-export function wildShapeNode(xz: any): any {
+function waveSumNode(xz: any): any {
     return periodicWavesNode(xz, WILD_WAVES_L).add(periodicWavesNode(xz, WILD_WAVES_M));
+}
+
+function localWildShapeNode(local: any) {
+    const h = waveSumNode(local).toVar();
+    If(local.y.greaterThan(WAVE_JOIN_Z), () => {
+        const north = waveSumNode(local.sub(vec2(0, WORLD_DEPTH)));
+        h.assign(mix(h, north, smoothstep(WAVE_JOIN_Z, WORLD_SOUTH, local.y)));
+    });
+    return h;
+}
+
+export function wildShapeNode(xz: any): any {
+    return localWildShapeNode(localWorldNode(xz));
 }
 
 /** 环形山「碗」剖面（坑底）。**GPU 孪生**，与 `worldRegions.craterBowlCPU` 同参同式：
@@ -437,7 +556,7 @@ export function microReliefNode(xz: any): any {
  *  （铁律见文件底部那节），所以不需要 CPU 孪生。
  */
 export function moonMareMaskNode(xz: any): any {
-    const p = vec3(xz.x.mul(float(0.0059)), xz.y.mul(float(0.0059)), float(0));
+    const p = vec3(localWorldNode(xz).mul(.0059), float(0));
     // 再叠一层稍高频的（~55 m）打散大色块的边缘，免得看起来像贴了两张纯色纸
     const m = mx_noise_float(p, float(1.0)).mul(float(0.72))
         .add(mx_noise_float(p.mul(float(3.1)).add(vec3(7.3, 2.1, 0.0)), float(1.0)).mul(float(0.28)));
@@ -464,25 +583,35 @@ export function moonGroundColorNode(xz: any): any {
  *    两边**必须同步改动**，否则森林里的道具（用 `worldHeightCPU` 定 y）会浮空或埋进土。
  *    历史上这里写过「CPU 侧算不出来所以返回 0」—— 那个前提已经作废。
  */
-/**
- * 坑外水环整形（GPU 孪生，task-24）。
- * 与 `core/worldRegions.ts: pondRingShape()` **同参同式**：
- *   ① r 25 ~ 26.6 smoothstep 拍平到 `POND_FLAT_Y`，34 ~ 36 smoothstep 淡出回原地面；
- *   ② r 25.5 ~ 33 再挖 `POND_TRENCH_D`（0.32 m），内外缘各 `POND_EDGE_SOFT_M` 收边。
- * r > 36 时两个权重都是 0 ⇒ 与原高度**逐位相同**。
- */
+/** 与 lakeDeepWeight 同参同式；相对坑心坐标，给水面和地面共用。 */
+export function lakeDeepWeightNode(dx: any, dz: any, r: any): any {
+    if (!LAKE_ON) return float(0);
+    const across = dx.mul(FORD_Z).sub(dz.mul(FORD_X)).abs();
+    const along = dx.mul(FORD_X).add(dz.mul(FORD_Z));
+    const ford = max(step(along, float(0)),
+        smoothstep(float(FORD_HALF_WIDTH), float(FORD_HALF_WIDTH + FORD_FADE), across));
+    return ford.mul(smoothstep(float(POND_SHALLOW_R), float(POND_DEEP_IN), r))
+        .mul(float(1).sub(smoothstep(float(POND_DEEP_OUT), float(POND_BEACH_R), r)));
+}
+
+/** 坑外湖槽，与 core/worldRegions.ts:pondRingShape 同参同式。 */
 export function pondRingNode(xz: any, h: any): any {
     const c: CraterDef = CRATERS[0];
     const dx = tdiffNode(xz.x, c.x);
-    const dz = tdiffNode(xz.y, c.z);
+    const dz = tdiffNode(xz.y, c.z, WORLD_DEPTH);
     const r = length(vec2(dx, dz));
-    const wF = smoothstep(float(POND_FLAT_IN_M), float(POND_FLAT_IN_M + POND_FLAT_RAMP_M), r).mul(
+    const crest = POND_FLAT_IN_M + POND_FLAT_RAMP_M;
+    const t = smoothstep(float(POND_FLAT_IN_M), float(crest), r);
+    const rise = LAKE_ON ? t.add(t.sub(smoothstep(float(0), float(1), t)).mul(0.5)) : t;
+    const wF = rise.mul(
         float(1).sub(smoothstep(float(POND_FLAT_OUT_M), float(POND_FLAT_OUT_M + POND_FLAT_FADE_M), r)),
     );
-    const flat = mix(h, float(POND_FLAT_Y), wF);
-    const sIn = smoothstep(float(POND_R_IN - POND_EDGE_SOFT_M), float(POND_R_IN + POND_EDGE_SOFT_M), r);
-    const sOut = float(1).sub(smoothstep(float(POND_R_OUT - POND_EDGE_SOFT_M), float(POND_R_OUT + POND_EDGE_SOFT_M), r));
-    return flat.sub(sIn.mul(sOut).mul(float(POND_TRENCH_D)));
+    const lip = LAKE_ON ? float(1).sub(smoothstep(float(crest), float(POND_R_IN), r)).mul(POND_DRY_LIP_HEIGHT) : float(0);
+    const flat = mix(h, float(POND_FLAT_Y).add(lip), wF);
+    const sIn = smoothstep(float(LAKE_ON ? POND_R_IN : POND_R_IN - POND_EDGE_SOFT_M), float(POND_R_IN + POND_EDGE_SOFT_M), r);
+    const sOut = float(1).sub(smoothstep(float(POND_R_OUT - POND_EDGE_SOFT_M), float(LAKE_ON ? POND_R_OUT : POND_R_OUT + POND_EDGE_SOFT_M), r));
+    const trench = sIn.mul(sOut).mul(float(POND_TRENCH_D));
+    return flat.sub(trench.add(lakeDeepWeightNode(dx, dz, r).mul(POND_DEEP_EXTRA)));
 }
 
 export function getWorldHeight() {
@@ -492,40 +621,101 @@ export function getWorldHeight() {
     const moon = REGION_BY_ID.moon;
 
     // 环形山与微起伏只做一次，避免每次调用重复构造节点图
-    return Fn(([xz]: [any]) => {        const wMoon = regionWeightNode(xz, moon);
-
-        // 基础 FBM 按「月球区域的 baseAmp」淡出：
-        //   会场 baseAmp = 1 ⇒ 系数 1（不变）
-        //   月球 baseAmp = 0 ⇒ 系数 1 - wMoon（区域内完全抹平）
-        // ⚠️ 删海之后，**无主地带（森林）走的就是 baseScale = 1 这一支** ——
-        //    那里地形完全由基础 FBM 决定，也就是「做浅海之前的样子」。
-        const baseScale = float(1).sub(wMoon);
-        const base = baseHeight(xz).mul(baseScale);
-
-        // 微起伏：只有月球有（`micro = 0.62`），会场与无主地带都是 0
-        const micro = microReliefNode(xz).mul(float(moon.micro).mul(wMoon));
-
-        const craters = craterFieldNode(xz).mul(wMoon);
-
-        // 无主地带的大尺度丘陵 —— 与 CPU 的 `wildShapeCPU * wildWeight` 逐字对应。
-        // 渐入带保证会场/月球边缘不吃到这 12 m 高差（见 `worldRegions.wildWeight`）。
-        const wild = wildShapeNode(xz).mul(wildWeightNode(xz));
-
-        const sum = base.add(micro).add(craters).add(wild);
+    return Fn(([position]: [any]) => {
+        // 与 CPU 一致，所有副本都回到原坐标采样。非周期微起伏只在四边退净。
+        const xz = localWorldNode(position).toVar();
+        const wMoon = regionWeightNode(xz, moon).toVar();
+        const baseScale = float(1).sub(wMoon).toVar();
+        const height = float(0).toVar();
+        // 权重为零的区域无需计算噪声、微起伏或环形山。混合区沿用原公式和加法顺序。
+        If(baseScale.greaterThan(0), () => {
+            height.assign(baseHeight(xz).mul(baseScale).mul(baseDetailWeightNode(xz)));
+        });
+        If(wMoon.greaterThan(0), () => {
+            height.addAssign(microReliefNode(xz).mul(float(moon.micro).mul(wMoon)));
+            height.addAssign(craterFieldNode(xz).mul(wMoon));
+        });
+        const wWild = wildWeightNode(xz).toVar();
+        If(wWild.greaterThan(0), () => {
+            height.addAssign(localWildShapeNode(xz).mul(wWild));
+        });
+        if (RAIL_ON) height.addAssign(rangeNode(xz).r.mul(63.75));
         // 坑外水环（task-24）：`?craterflat=0` 时整块跳过，回旧地形。
-        return CRATER_FLAT_ON ? pondRingNode(xz, sum) : sum;
+        const land = (CRATER_FLAT_ON ? pondRingNode(xz, height) : height).toVar();
+        // siteGround 的 GPU 孪生。距离按折回后的基本域坐标求，场外不改变标高。
+        if (RAIL_ON) for (const p of sites) {
+            const d=length(xz.sub(vec2(p.x,p.z))).toVar();
+            const limit=d.sub(p.flat).max(0).mul(p.grade);
+            const bankHeight=land.clamp(float(p.y).sub(limit),float(p.y).add(limit));
+            land.assign(mix(bankHeight,land,smoothstep(float(p.end-p.release),float(p.end),d)));
+        }
+        const field = coastNode(xz).toVar();
+        return mix(land,bedNode(field),field.g);
     });
+}
+
+// South of the railway, ore.g stores meadow coverage instead of northern
+// sand veins. The same sample drives grass roots, tips and both ground LODs.
+export function southFieldNode(xz:any, ore=textureLevel(mineralTexture,rangeUV(xz),float(0))) {
+    const z=localWorldNode(xz).y;
+    return vec2(ore.g.mul(smoothstep(42,44,z)),ore.b.mul(255/120).sub(112/120).clamp(0,1));
+}
+
+export function meadowTipNode(tone:any) {
+    return mix(hexToVec3('#389e78'),hexToVec3('#b7d856'),tone);
+}
+
+/** Broad, periodic cool hollows and warm ridgelines. Solar direction shifts
+ * the light across them, independent of eye position. PBR still lights slopes. */
+export function landscapeTint(xz:any) {
+    const p=xz.mul(vec2(2*Math.PI/WORLD_SIZE,2*Math.PI/WORLD_DEPTH));
+    const a=sin(p.x.mul(8).add(p.y.mul(5)).add(uSunDir.x.mul(1.7)));
+    const b=sin(p.y.mul(10).sub(p.x.mul(6)).add(a.mul(1.8)).add(uSunDir.z.mul(1.4)));
+    const c=sin(p.x.mul(21).add(p.y.mul(17)).add(b.mul(1.3)));
+    const d=a.mul(.39).add(b.mul(.42)).add(c.mul(.19));
+    const patch=smoothstep(-.66,.66,d);
+    return mix(vec3(.62,.72,.85),vec3(1.26,1.18,1.07),patch)
+        .mul(mix(.94,1.04,uSkyBlend));
+}
+
+export function turfDetailNode(toEye: any) {
+    return smoothstep(float(6),float(28),length(toEye));
+}
+
+/** Both meshes sample in *world* metres. Like Aurelia, keep the large-scale
+ * colour field and let texture derivatives choose the detail, not a radius. */
+export function groundReliefNode(xz: any, layer: any) {
+    const cover = layer.g.add(layer.b).sub(.1).div(.9).clamp(0,1);
+    const elevation = smoothstep(3,9,layer.r.mul(63.75));
+    const stone = cover.mul(mix(VALLEY_RELIEF,1,elevation));
+    // Both 8 m and 32 m divide both world periods exactly.
+    const fine = texture(rockTile,xz.div(ROCK_TILE_METRES)).r.sub(.575);
+    const wideUV = vec2(xz.x.add(xz.y),xz.y.sub(xz.x)).div(32);
+    const patch = texture(rockTile,wideUV).r.sub(.575);
+    const dry = lakeGroundFadeMaskNode(xz).mul(coastLandMaskNode(xz));
+    // Just like the blade kernel, use the displaced 3-D point. A bird's-eye
+    // camera should never wipe out the turf directly underneath the lens.
+    const grass = cover.oneMinus().mul(turfDetailNode(positionWorld.sub(cameraPosition)));
+    // Skew by whole tile counts (6 and 51 Z repeats), without discontinuous UV derivatives.
+    const turfUV = vec2(xz.x.div(32).add(xz.y.mul(Math.round(WORLD_DEPTH / 96) / WORLD_DEPTH)),
+        xz.y.mul(3 / 32).sub(xz.x.div(48)));
+    const streak = texture(rockTile,turfUV).r.sub(.575);
+    const grain = fine.mul(stone.mul(1.55).add(grass.mul(1.3)));
+    const broad = patch.mul(stone.mul(.89).add(grass.mul(1.35))).add(streak.mul(grass).mul(1.85));
+    // A flat sunlit plane is much brighter than the interleaved blade faces.
+    // Match their mean occlusion, without turning down the rocks or sea bed.
+    const occlusion = float(1).sub(grass.mul(dry).mul(.57));
+    return grain.add(broad).mul(dry).add(1).clamp(.34,1.65).mul(occlusion);
 }
 
 /** 地面配色：会场色打底，按区域权重混到**月面（月海↔月陆）**，再按森林权重压向苔绿。
  *  ⚠️ 删海之后，无主地带（森林）拿到的就是 `baseColor`（= `uTerrainColor` `#8f3c1a`）本身。 */
-export function regionGroundColorNode(xz: any, baseColor: any): any {
+export function regionGroundColorNode(xz: any, baseColor: any, skipZeroWeightMoon = true, detailWeight: any = 1): any {
     /* ★ 2026-10-20 task-17：这里用 `moonShadeWeightNode`（= 区域权重 × (1 − 坑底权重)），
        不是裸的 `regionWeightNode`。坑碗里 `wMoon ≡ 1`，裸用它 ⇒ 坑底永远是月壤灰，
        用户要的「和会场一样的地板」（红褐 `#8f3c1a` + 同款颗粒）就落不下来。
        `?craterfloor=0` 时坑底权重恒 0，这一行等价回旧代码。 */
     const wMoon = moonShadeWeightNode(xz);
-    const moonCol = moonGroundColorNode(xz);
     /* 2026-10-10 第三版（用户 m07705「地面改成绿色」）：
        森林地面**主**靠草去覆盖（见 `grassMaterial.ts` 的 `FOREST_GRASS_*`），
        但草的载体只有 80×80 m 且跟着相机跳格（`GrassWebGPU.tsx:26`），
@@ -535,7 +725,12 @@ export function regionGroundColorNode(xz: any, baseColor: any): any {
        ⚠️ 顺序要紧 —— **先**混月面**再**混森林：月球区域 `forestWeight` 本来就是 0
           （`forestWeight` 把两个区域都排除掉），不会互相打架。 */
     const wForest = forestWeightNode(xz);
-    const base0 = mix(baseColor, moonCol, wMoon);
+    const moonMix = () => mix(baseColor, moonGroundColorNode(xz), wMoon);
+    // The lunar noise contributes only when the existing region weight is nonzero.
+    const base0 = skipZeroWeightMoon ? baseColor.toVar() : moonMix();
+    if (skipZeroWeightMoon) {
+        If(wMoon.notEqual(0), () => { base0.assign(moonMix()); });
+    }
     /* ★ 2026-10-20 task-19 任务 2（用户 m02364）：「月坑喇叭花的地面改蓝色
        （不要和花的颜色一致，暗一些）」
        · 只在**坑底**（`craterFloorWeight`）混，坑外逐位不变（`?craterblue=0` 时权重恒 0）；
@@ -544,7 +739,35 @@ export function regionGroundColorNode(xz: any, baseColor: any): any {
          —— 不能是红土，所以这里必须覆盖整个 `craterFloorWeight > 0` 的区域。 */
     const wBlue = craterBlueWeightNode(xz);
     const base = mix(base0, hexToVec3(CRATER_GROUND_BLUE).mul(float(CRATER_LEVEL)), wBlue);
-    return mix(base, hexToVec3(FOREST_FLOOR), wForest.mul(float(FOREST_FLOOR_MIX)));
+    const soilBase = mix(base, hexToVec3(FOREST_FLOOR), wForest.mul(float(FOREST_FLOOR_MIX)));
+    if (!RAIL_ON) return coastColor(xz,soilBase).mul(landscapeTint(xz));
+    // Both terrain meshes transition from soil to the blade palette before
+    // the last geometry fades. Preserve the rocky slopes, lake and tidal beds.
+    const layer = rangeNode(xz).toVar();
+    const ore = textureLevel(mineralTexture, rangeUV(xz), float(0)).toVar();
+    const field=southFieldNode(xz,ore);
+    const tip = mix(hexToVec3(VENUE.grass.tip), hexToVec3(FOREST_GRASS_TIP), wForest);
+    const tint = turfDetailNode(positionWorld.sub(cameraPosition))
+        .mul(lakeGroundFadeMaskNode(xz)).mul(coastLandMaskNode(xz)).mul(.65);
+    const meadow=mix(hexToVec3('#164d3d'),meadowTipNode(field.y),.52);
+    const soil = mix(mix(soilBase, tip.mul(.58), tint),meadow,field.x);
+    const wash = ore.b.mul(.53).add(layer.r.mul(.82)).clamp(0,1);
+    const stone = mix(hexToVec3('#344565'), hexToVec3('#cce1eb'), wash);
+    const blue = mix(hexToVec3('#223c87'), hexToVec3('#62cde3'), ore.b.mul(.79));
+    const sand = mix(blue, hexToVec3('#e8acde'), smoothstep(.55,1,ore.g).mul(.73));
+    const shade = ore.r.mul(.90).add(.46).mul(ore.b.mul(.61).add(.76));
+    // Coarse seams remain strongest on ridges. Fine grains also cover the low valleys.
+    const mountainCoverage = layer.g.add(layer.b).clamp(0, 1);
+    const mountainElevation = smoothstep(float(3), float(9), layer.r.mul(float(63.75)));
+    const mountainWeight = mountainCoverage.mul(mountainElevation);
+    const broad = mix(float(.70), float(1.08), ore.a);
+    const rockLight = mix(float(1), broad, mountainWeight);
+    const stoneRock = stone.mul(rockLight);
+    const sandRock = sand.mul(rockLight);
+    const land=soil.mul(layer.g.add(layer.b).oneMinus()).add(stoneRock.mul(layer.g).add(sandRock.mul(layer.b)).mul(shade));
+    const macro = coastColor(xz,land).mul(landscapeTint(xz));
+    if (detailWeight === null) return macro;
+    return macro.mul(mix(1,groundReliefNode(xz,layer),detailWeight));
 }
 
 /**
@@ -557,8 +780,11 @@ export function regionGroundColorNode(xz: any, baseColor: any): any {
  * ⚠️ 删海（用户 m05607）之后只剩月球一个门控 ⇒ 无主地带**全长草**，
  *    这就是做浅海之前的默认状态。
  */
-export function regionGrassMaskNode(xz: any): any {
-    const gMoon = regionGateNode(xz, REGION_BY_ID.moon);
+export function regionGrassMaskNode(xz: any, craterWeight?: any): any {
+    // 保留原来的内岛草/花策略，月湖湿区完整禁草，只在陆地渐入。
+    const gMoon = LAKE_ON
+        ? smoothstep(float(POND_R_OUT + 0.5), float(POND_R_OUT + POND_CLEARANCE + 1), craterDistNode(xz))
+        : regionGateNode(xz, REGION_BY_ID.moon);
     // 区域内 = 该区域自己的密度；区域外 = 1（无主地带一律长草）
     const a = mix(float(REGION_BY_ID.moon.grass.density), float(1), gMoon);
     /* ⚠️ 2026-10-10 第二版（用户 m07705）：**撤销**上一版「森林里把草整片收掉」。
@@ -582,13 +808,13 @@ export function regionGrassMaskNode(xz: any): any {
        ⚠️ 船体本身（机身/龙骨/发动机舱贴地段）由 `keepOut.ts` 的飞船椭圆再挖一层：
           `keepOutAt()` 只把草高压到 8%（≈5 cm 草茬），配合 `API_BURY = 0.30 m`
           的埋深 ⇒ 船腹离地 0.66 m，物理上够不到。 */
-    const cf = craterFloorWeightNode(xz);
+    const cf = craterWeight ?? craterFloorWeightNode(xz);
     /* ★ 2026-10-20 task-19 任务 1（用户 m02364）：「原绿色草地部分改成喇叭花。」
        ⇒ 坑内**不再长草**（那块地整块改种喇叭花，花区就是原来的草区）。
        坑外（`cf = 0`）逐位不变；`?cratergrass=1` 可回退到 task-17 的「船周绿草」。 */
     const a2 = CRATER_GRASS_ON ? mix(a, shipGrassZoneNode(xz), cf) : mix(a, float(0), cf);
 
-    return clamp(a2, float(0), float(1));
+    return clamp(a2, float(0), float(1)).mul(coastLandMaskNode(xz));
 }
 
 /** 雾色：按区域权重混
@@ -791,17 +1017,18 @@ export function groundGrainNode(xz: any): any {
     const wMoon = moonShadeWeightNode(xz);
     const p = vec3(xz.x, xz.y, float(0));
 
-    const mottle = mx_noise_float(p.mul(float(0.55)).add(vec3(3.7, 9.1, 0.0)), float(1.0));
-
-    const speck = mx_cell_noise_float(p.mul(float(26.0)));
-    const pebble = mx_cell_noise_float(p.mul(float(7.0)).add(vec3(11.0, 5.0, 0.0)));
-    const moonCol = mottle.mul(float(0.30))
-        .add(speck.sub(float(0.5)).mul(float(0.30)))
-        .add(pebble.sub(float(0.5)).mul(float(0.22)));
+    const mottle = mx_noise_float(p.mul(float(0.55)).add(vec3(3.7, 9.1, 0.0)), float(1.0)).toConst();
 
     const venueCol = mottle.mul(float(0.12));
-
-    const d = mix(venueCol, moonCol, wMoon);
+    const d = venueCol.toVar();
+    If(wMoon.notEqual(0), () => {
+        const speck = mx_cell_noise_float(p.mul(float(26.0)));
+        const pebble = mx_cell_noise_float(p.mul(float(7.0)).add(vec3(11.0, 5.0, 0.0)));
+        const moonCol = mottle.mul(float(0.30))
+            .add(speck.sub(float(0.5)).mul(float(0.30)))
+            .add(pebble.sub(float(0.5)).mul(float(0.22)));
+        d.assign(mix(venueCol, moonCol, wMoon));
+    });
 
     /* ★★ 2026-10-20 task-23（用户 m02431「长喇叭花的地面不要纯色，需要一些类似土地的纹理」）
        坑底土纹**不在这个函数里做**：`mx_noise_float` 在本项目的 colorNode 里实测恒为 0
@@ -851,7 +1078,7 @@ export function detailStrengthNode(xz: any): any {
  *   - mat.opacityNode's old band (rInner=0.78*half, rOuter=half) with
  *     alphaTest=0.5 and NO mat.transparent = fake fade, actually a hard cut
  *     at ~71.2 m;
- *   => 40-71 m is a bright bare-base band, then sky. 
+ *   => 40-71 m is a bright bare-base band, then sky.
  *
  * groundFadeNode returns the COLOR fade weight: 0 = untouched (near),
  * 1 = fully at target color. The caller supplies the target color (venue /

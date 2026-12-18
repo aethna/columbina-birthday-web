@@ -54,7 +54,15 @@ import {
     createCustomBulletMmdPhysicsBackend,
 } from '@yohawing/three-mmd-loader/physics';
 import { createMmdTslPipeline } from '@yohawing/three-mmd-loader/webgpu';
-import { useGameStore } from '../../core/store/gameStore';
+import { attachMmdViewBounds, buildMmdBoneBounds } from './MmdViewBounds';
+import { bindLocomotionPose } from './locomotionPose';
+import { bindCoachPose } from './coachPose';
+import { pavingHeight, type Trip } from '../../core/world/trip';
+import { createGlider } from './glider';
+import { createFootLight } from './footLight';
+import { bindSlopePose, terrainTriangles } from './slope';
+import { rangeAt } from '../../core/world/ranges';
+import { selectMoveFrozen, useGameStore } from '../../core/store/gameStore';
 import { QFLAG, QNUM, QSTR, QVEC } from '../../core/utils/query';
 import { SUN_REF } from '../DirectionalLight';
 // 走路：直接复用参考库那套「相机相对 + 平滑」的解算器与状态
@@ -66,11 +74,13 @@ import { input } from '../../core/input/controls';
 // ★ 树环的位置公式（与 `VenuePropsReal.tsx` 共用同一份）—— 用户 m11046 任务3
 import { treeColliders } from '../../core/venueRing';
 import { treeColliderList } from '../../core/world/treeCollide';
+import { pushBanquet } from '../../core/world/banquetCollision';
 // ★★ 用户 m01242 任务2：**脚下地面高度**。她原来被钉死在 `CHAR_POS[1]` 这个常数上，
 //    走进月坑底部悬空、走上坑壁穿模、站在浅海里踩在水面上 —— 全是这一个根因。
 //    `worldHeightCPU` 与 GPU 的 `getWorldHeight()` 是同一套公式的两份实现，
 //    在月球/浅海区**逐位相等**（见 `core/worldRegions.ts` 文件头那段论证）。
 import { worldHeightCPU, CRATERS } from '../../core/worldRegions';
+import { tdiff, tdiffZ } from '../../core/worldWrap';
 import { DESK_XZ, DESK_YAW } from '../../core/game/layout';
 import { DESK_HALF_X, DESK_HALF_Z } from '../../core/world/keepOut';
 // ★ 用户 m02037 任务5：自动寻路的「外部期望方向」输入通道。
@@ -82,7 +92,8 @@ import { navState, navStep, stopNav } from '../../core/game/autowalk';
    ★ 2026-10-21 反馈3：减速改成**随脚点水深插值**（`waterPaceAt`），并新增垂直沉降
    `waterSinkAt` —— 旧版是常量 `WATER_PACE`，踩到水线和走到齐小腿一样快，
    读作「水面没接住我」。两个函数都在 waterState 里，这里只读不算。 */
-import { inPond, setPlayerWaterState, waterPaceAt, waterSinkAt } from '../../core/world/waterState';
+import { inPond, pondDepthAt, setPlayerWaterState, waterPaceAt, waterSinkAt, waterYAt } from '../../core/world/waterState';
+import { createLocomotion, markTeleport, stepLocomotion } from '../../core/world/locomotion';
 // 世界时间 uniform（`?tfreeze=` 下被 WorldController 钉死成常数）。
 // 用它而不是 `state.clock.elapsedTime`：墙钟在每次截图里都不一样，
 // 会让「静止浮步」的上下起伏差出最多 2 cm（≈7 px），把所有 A/B 淹掉。
@@ -168,6 +179,7 @@ function pushModelSpace(root: any): () => void {
 }
 
 export const MMD_ON = QNUM('mmd', 1)! > 0;
+const MMD_VIEW_BOUNDS = QNUM('mmdviewbounds', 1) !== 0;
 const PMX_URL = QSTR('pmx') ?? '/columbina/少女.pmx';
 /**
  * ★ 缺省动作 = `mahlazer.vmd`（模型 `_motions\` 里自带的成女走路，951 帧 / 31.70 秒）。
@@ -556,6 +568,7 @@ const CTRFIX = QNUM('ctrfix', 1)! > 0;
  * （`COL_SIT` 只该管**腿的姿态**，不该管**能不能走**。）
  */
 const MOVE_ON = QNUM('move', 1)! > 0;
+const LOCOMOTION_ON = MOVE_ON && !COL_SIT && !REST_POSE && QNUM('locomotion', 1) !== 0;
 /**
  * **无头诊断专用：绕过输入系统，直接以一个固定速度一直往前走**（米/秒）。
  *
@@ -1164,7 +1177,7 @@ const SHIP_HALF_W = 7.6;    // 沿翼展（局部 X）
  */
 function shipPush(x: number, z: number): { x: number; z: number; hit: boolean } {
     if (!SHIP_COL_ON) return { x, z, hit: false };
-    const wx = x - SHIP_CX, wz = z - SHIP_CZ;
+    const wx = tdiff(x, SHIP_CX), wz = tdiffZ(z, SHIP_CZ);
     // 世界 → 飞船局部（绕 Y 旋转 `SHIP_YAW` 的逆变换）
     const lx = wx * SHIP_COS - wz * SHIP_SIN;   // 沿翼展
     const lz = wx * SHIP_SIN + wz * SHIP_COS;   // 沿船长
@@ -1177,8 +1190,8 @@ function shipPush(x: number, z: number): { x: number; z: number; hit: boolean } 
     if (q < 1e-8) { lx2 = 0; lz2 = B; }
     else { const k = 1 / Math.sqrt(q); lx2 = lx * k; lz2 = lz * k; }
     return {
-        x: SHIP_CX + lx2 * SHIP_COS + lz2 * SHIP_SIN,
-        z: SHIP_CZ - lx2 * SHIP_SIN + lz2 * SHIP_COS,
+        x: x - wx + lx2 * SHIP_COS + lz2 * SHIP_SIN,
+        z: z - wz - lx2 * SHIP_SIN + lz2 * SHIP_COS,
         hit: true,
     };
 }
@@ -1205,7 +1218,7 @@ const DESK_SIN = Math.sin(DESK_YAW);
 /** 月牙石桌的椭圆推出解（纯函数，同 `shipPush` 的可验证套路）。 */
 function deskPush(x: number, z: number): { x: number; z: number; hit: boolean } {
     if (!DESK_COL_ON) return { x, z, hit: false };
-    const wx = x - DESK_XZ[0], wz = z - DESK_XZ[1];
+    const wx = tdiff(x, DESK_XZ[0]), wz = tdiffZ(z, DESK_XZ[1]);
     // 世界 → 石桌局部（绕 Y 旋转 `DESK_YAW` 的逆变换）
     const lx = wx * DESK_COS - wz * DESK_SIN;   // 沿月牙两角的连线（2.70 m）
     const lz = wx * DESK_SIN + wz * DESK_COS;   // 沿月牙的厚度方向（1.05 m）
@@ -1218,8 +1231,8 @@ function deskPush(x: number, z: number): { x: number; z: number; hit: boolean } 
     if (q < 1e-8) { lx2 = 0; lz2 = B; }
     else { const k = 1 / Math.sqrt(q); lx2 = lx * k; lz2 = lz * k; }
     return {
-        x: DESK_XZ[0] + lx2 * DESK_COS + lz2 * DESK_SIN,
-        z: DESK_XZ[1] - lx2 * DESK_SIN + lz2 * DESK_COS,
+        x: x - wx + lx2 * DESK_COS + lz2 * DESK_SIN,
+        z: z - wz - lx2 * DESK_SIN + lz2 * DESK_COS,
         hit: true,
     };
 }
@@ -2330,6 +2343,12 @@ function waitForSun(timeoutMs = 10000) {
 interface Live {
     pipeline: any;
     model: any;
+    disposeViewBounds: () => void;
+    applyLocomotionPose: ReturnType<typeof bindLocomotionPose>;
+    applyCoachPose: ReturnType<typeof bindCoachPose>;
+    applySlopePose: ReturnType<typeof bindSlopePose>;
+    glider: ReturnType<typeof createGlider> | null;
+    footLight: ReturnType<typeof createFootLight> | null;
     ready: boolean;
     /** VMD 的 `metadata.maxFrame`（`walk.vmd` = 1145）。用来做越界断言。 */
     maxFrame: number;
@@ -2343,6 +2362,7 @@ export function MmdCharacter({ visible = true }: { visible?: boolean }) {
     const isControlEnabled = useGameStore((s) => s.isControlEnabled);
     const { gl, scene, camera } = useThree();
     const live = useRef<Live | null>(null);
+    const motionRef = useRef(createLocomotion());
     /** 会场太阳 → MMD 专用光的每帧同步（位置/目标，不含强度） */
     const syncLight = useRef<{ sun: THREE.DirectionalLight; light: THREE.DirectionalLight } | null>(null);
     /** 走路状态（速度做了平滑，直接抄参考库的 `INITIAL_PHYSICS_STATE`） */
@@ -2365,6 +2385,8 @@ export function MmdCharacter({ visible = true }: { visible?: boolean }) {
     const frameRef = useRef(-1);
     /** 走路时的前倾角（度），一阶滞后平滑；见 `LEAN_DEG` */
     const leanRef = useRef(0);
+    const slopeRef = useRef<ReturnType<Live['applySlopePose']>>(null);
+    const slopeStand = useRef(0);
 /** ★ 第二十二轮：布料通道的「起步渐入」权重（0 = 站定完全不跑，1 = 满幅）。
  *  见 `stepPhase` 写入处那段注释：硬开关会让起步那一帧布料突然抽一下。 */
 const gaitWRef = useRef(0);
@@ -2524,6 +2546,7 @@ const gaitWRef = useRef(0);
         if (!g) return;
         g.position.set(CHAR_POS[0], CHAR_POS[1], CHAR_POS[2]);
         g.rotation.y = CHAR_YAW;
+        g.userData.locomotion = motionRef.current;
         // 静态看步态用（见 `PHASE0` 注释）：把累计距离预置到指定相位。
         dist.current = (PHASE0 ?? 0) * STRIDE;
         // `?settleforce=1`：静态取证用 —— 假装收尾已经完成，让站姿合成立刻开始跑
@@ -2837,6 +2860,7 @@ const gaitWRef = useRef(0);
                 if (new URLSearchParams(location.search).has('hairaudit')) {
                     model.mesh.userData.hairAuditPosition = model.mesh.geometry.attributes.position.clone();
                 }
+                const boneBounds = MMD_VIEW_BOUNDS ? buildMmdBoneBounds(model.mesh) : null;
                 const ok = pipeline.attach(model, { light: mmdLight });
                 log('attach=' + ok);
 
@@ -3342,7 +3366,21 @@ hairFloor: SEC_HAIR_FLOOR,
 
                 if (dead) { pipeline.dispose(); return; }
                 groupRef.current?.add(model.root);
-                live.current = { pipeline, model, ready: true, maxFrame: maxFrameRef.current, physics: PHYS_ACTIVE };
+                const disposeViewBounds = attachMmdViewBounds(scene, model.mesh, boneBounds);
+                const applyLocomotionPose = bindLocomotionPose(model.mesh.skeleton.bones);
+                const glider = groupRef.current && LOCOMOTION_ON ? createGlider(groupRef.current, model.mesh.skeleton.bones, CHAR_H) : null;
+                const applyCoachPose = bindCoachPose(model.mesh.skeleton.bones);
+                const area = QNUM('area', 160)!;
+                const segments = Math.max(64, Math.min(512, Math.round(area / .625)));
+                const cell = area / segments;
+                const terrain = terrainTriangles(worldHeightCPU, cell, segments % 2 ? cell / 2 : 0);
+                const applySlopePose = bindSlopePose(model.mesh,
+                    (x, z) => CHAR_POS[1] + terrain(x, z) + pavingHeight(x, z), CHAR_H);
+                const footLight = groupRef.current && LOCOMOTION_ON ? createFootLight(scene, model.mesh.skeleton.bones, CHAR_H,
+                    (x, z) => CHAR_POS[1] + worldHeightCPU(x, z) + pavingHeight(x, z)) : null;
+                live.current = { pipeline, model, disposeViewBounds, applyLocomotionPose, applyCoachPose, applySlopePose, glider, footLight, ready: true, maxFrame: maxFrameRef.current, physics: PHYS_ACTIVE };
+                input.clearJump();
+                useGameStore.getState().setComponentReady('player', true);
                 // 诊断钩子：无头脚本用 --eval 读这几个数
                 (window as any).__mmd = {
                     attached: ok,
@@ -3355,6 +3393,8 @@ hairFloor: SEC_HAIR_FLOOR,
                     info: () => gl.info?.render ?? null,
                     // 走路的无头验证用：`--pre` 里 dispatch keydown 后读这几个数
                     pos: () => groupRef.current?.position.toArray() ?? null,
+                    locomotion: () => ({ ...motionRef.current, enabled: LOCOMOTION_ON,
+                        held: input.isPressed('Jump'), locked: input.isLocked(), nav: navState.target?.questId ?? null }),
                     /** ★ task-20：把玩家瞬移到某点（**只给无头验收用**，不改任何玩法逻辑）。
                      *  y 不传就沿用当前高度，下一帧 `useFrame` 会用 `worldHeightCPU` 归位。
                      *  用法：`__mmd.setPos(-18,-193)` 站进月坑浅水（r 15~21.5 环带）。 */
@@ -3362,6 +3402,7 @@ hairFloor: SEC_HAIR_FLOOR,
                         const g = groupRef.current;
                         if (!g) return null;
                         g.position.set(x, y ?? g.position.y, z);
+                        markTeleport(motionRef.current);
                         return g.position.toArray();
                     },
                     /** ★★ 飞船碰撞体的**单元测试入口**（用户 m04735：「飞船穿模，没做碰撞」）。
@@ -3660,7 +3701,7 @@ hairFloor: SEC_HAIR_FLOOR,
                         if (!gg || TREE_COLS.length === 0) return null;
                         let best = Infinity, name = '';
                         for (const t of TREE_COLS) {
-                            const d = Math.hypot(gg.position.x - t.x, gg.position.z - t.z) - (t.r + CHAR_R);
+                            const d = Math.hypot(tdiff(gg.position.x,t.x), tdiffZ(gg.position.z,t.z)) - (t.r + CHAR_R);
                             if (d < best) { best = d; name = t.name; }
                         }
                         return { gap: +best.toFixed(4), near: name, charR: CHAR_R };
@@ -4051,6 +4092,7 @@ hairFloor: SEC_HAIR_FLOOR,
                         //   若「走着走着腿不动」，这个数会停住；正常会 0→maxFrame 循环。
                         frame: frameRef.current,
                         motion: MOTION_URL, ikOn: IK_ON, leanDeg: LEAN_DEG, leanNow: leanRef.current,
+                        slope: slopeRef.current,
                         secondary: secRef.current
                             ? {
                                 bones: secRef.current.bones.length,
@@ -4336,6 +4378,8 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                 };
                 log('已挂进场（diagnostics → window.__mmd）');
             } catch (e: any) {
+                if (dead) return;
+                useGameStore.getState().setGpuError('PLAYER_FAILED');
                 console.error('[columbina] 加载失败', e);
                 (window as any).__mmdError = String(e?.message ?? e);
             }
@@ -4343,9 +4387,13 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
 
         return () => {
             dead = true;
+            useGameStore.getState().setComponentReady('player', false);
             const l = live.current;
             live.current = null;
             if (l) {
+                l.glider?.dispose();
+                l.footLight?.dispose();
+                l.disposeViewBounds();
                 try { l.pipeline.detach(l.model); } catch { /* ignore */ }
                 l.pipeline.dispose();
                 /* ⚠️ 2026-10-17 补：只 detach + dispose 管线是不够的 ——
@@ -4383,7 +4431,13 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
     useEffect(() => {
         if (!MMD_ON) return;
         setCharacterRef(groupRef as any);
-        return () => setCharacterRef(null);
+        const resetInput = () => input.reset();
+        window.addEventListener('blur', resetInput);
+        return () => {
+            window.removeEventListener('blur', resetInput);
+            input.clearJump();
+            setCharacterRef(null);
+        };
     }, [setCharacterRef]);
 
     useFrame((state, delta) => {
@@ -4432,7 +4486,34 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // ★ 本帧移动前的水平位置 —— 碰撞推出后要拿它算「实际走了多少」（见下面「场景碰撞」）
         const preX = g ? g.position.x : 0;
         const preZ = g ? g.position.z : 0;
-
+        const motion = motionRef.current;
+        const ride = g?.userData.riding as Trip | undefined;
+        // 帧间 XZ 被外部直接改写也算换位（如 PhotoBar 初始化）；包括不足一步的短距离。
+        const teleport = !ride && (motion.pendingTeleport || (posInit.current &&
+            (preX !== lastPos.current.x || preZ !== lastPos.current.z)));
+        const quest = useGameStore2.getState();
+        const locked = !!ride || input.isLocked() || selectMoveFrozen(useGameStore.getState()) || quest.writingIndex >= 0
+            || !!(quest.dialog || quest.photo || quest.albumOpen || quest.fade);
+        const jumpEdge = input.consumeJumpPress();
+        const manual = LOCOMOTION_ON && isControlEnabled && !frozen && !locked && !teleport && !HOLD;
+        const jump = manual && jumpEdge;
+        const held = manual && input.isPressed('Jump');
+        const keyDown = input.isPressed('MoveForward') || input.isPressed('MoveBackward')
+            || input.isPressed('RotateLeft') || input.isPressed('RotateRight')
+            || Math.abs(input.getAxis('horizontal')) > 0.1 || Math.abs(input.getAxis('vertical')) > 0.1;
+        if (navState.target && (jump || !motion.contact || teleport || locked)) {
+            stopNav(jump ? 'user' : 'replaced');
+        }
+        if (teleport || locked) {
+            input.clearJump();
+            phys.current.speed = prevSpeed.current = landRef.current = landSpeed.current = 0;
+            autoWasOn.current = false;
+            if (teleport) {
+                gaitWRef.current = armAbdT.current = leanRef.current = 0;
+                vel.current.x = vel.current.z = 0;
+                resetSecondary(secRef.current);
+            }
+        }
 
         /* ── ★★ 用户 m02037 任务5：自动寻路（点任务列表 → 自己走过去）────────
          * 这一支**只做两件事**：问 `autowalk.ts` 要本帧的世界方向、按方向推一步。
@@ -4446,16 +4527,17 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
          * 也不改 `controls.ts` 的 keyBindings（那套是电平式，按住连发的语义
          * 与「点一下走一段」完全不同）。
          */
-        if (g && MOVE_ON && !frozen && navState.target) {
-            const navKey = input.isPressed('MoveForward') || input.isPressed('MoveBackward')
-                || input.isPressed('RotateLeft') || input.isPressed('RotateRight');
-            if (navKey) stopNav('user');
-            const nv = navKey ? null : navStep(g.position.x, g.position.z, d);
+        if (teleport || locked) {
+            // 不把上一次「补完最后一步」或自动寻路残速带入对话/传送目的地。
+            moving = 0;
+        } else if (g && MOVE_ON && !frozen && navState.target) {
+            if (keyDown) stopNav('user');
+            const nv = keyDown ? null : navStep(g.position.x, g.position.z, d);
             if (!nv) {
                 // 到点 / 判定失败 / 被按键取消 —— 内部已 `stopNav()` 并通知 UI，
                 // 这里只是把本帧速度清零，下一帧就落回正常的「松开方向键」分支。
                 moving = 0;
-                prevSpeed.current = 0;
+                phys.current.speed = prevSpeed.current = 0;
             } else {
                 const want = Math.atan2(nv.dx, nv.dz);
                 let dy = want - g.rotation.y;
@@ -4513,10 +4595,18 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             //   修法：**直接问输入系统「现在还有方向键按着吗」**，不再看速度；
             //   松开的那一帧就接管，顺带去掉 0.54 s 的滑行。
             //   `TouchJoystick.tsx:79-87` 写的也是同一套 `setButton`，所以摇杆一样管用。
-            const keyDown = input.isPressed('MoveForward') || input.isPressed('MoveBackward')
-                || input.isPressed('RotateLeft') || input.isPressed('RotateRight');
-
-            if (LAND_ON && landRef.current > 0) {
+            if (jump || !motion.canInteract) {
+                // 游泳和空中沿用相机相对的方向与转身，不排队补走陆地的最后半步。
+                landRef.current = landSpeed.current = prevSpeed.current = 0;
+                if (motion.mode === 'glide' && held && !keyDown) {
+                    // 无方向输入时也缓缓前滑；仅有下降段，绝不补高度。
+                    phys.current.speed = Math.max(1.15, phys.current.speed * Math.exp(-2 * d));
+                    g.translateZ(phys.current.speed * d);
+                } else {
+                    solveCam(g, camera as THREE.Camera, phys.current, d);
+                }
+                moving = Math.abs(phys.current.speed);
+            } else if (LAND_ON && landRef.current > 0) {
                 // ── 收尾中：**不调 `solveCam`** ──────────────────────────────
                 //    原因有二：① 它会按输入再推一段（速度已经衰减但没到 0）；
                 //    ② 它会把 `rotation.y` 往输入方向继续插值，而这时已经没有输入了。
@@ -4607,7 +4697,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             //   大于 3 m ⇒ 整段碰撞被静默跳过。（树只在会场有，本来不影响；但判据
             //   写对了，以后往新区域加碰撞体才不会踩同一个坑。）
             const collGroundY = CHAR_POS[1] + worldHeightCPU(g.position.x, g.position.z);
-            if (nominal > 1e-6 && Math.abs(g.position.y - collGroundY) < 3.0) {
+            if (nominal > 1e-6 && (LOCOMOTION_ON || Math.abs(g.position.y - collGroundY) < 3.0)) {
                 let cx = g.position.x, cz = g.position.z;
                 // 迭代 2 次：被一棵树推到另一棵树的圈里时，再推一次
                 for (let it = 0; it < 2; it++) {
@@ -4615,11 +4705,11 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                     for (let k = 0; k < TREE_COLS.length; k++) {
                         const t = TREE_COLS[k];
                         const rr = t.r + CHAR_R;
-                        const ex = cx - t.x, ez = cz - t.z;
+                        const ex = tdiff(cx,t.x), ez = tdiffZ(cz,t.z);
                         const dd = Math.hypot(ex, ez);
                         if (dd >= rr) continue;
-                        if (dd < 1e-5) { cx = t.x + rr; cz = t.z; }
-                        else { cx = t.x + (ex / dd) * rr; cz = t.z + (ez / dd) * rr; }
+                        if (dd < 1e-5) { cx += rr-ex; cz -= ez; }
+                        else { cx += ex * (rr/dd-1); cz += ez * (rr/dd-1); }
                         pushed = true;
                     }
                     /* ── ★★ 森林树干（用户 2026-10-23 反馈 3「人物直接穿过树干」）────
@@ -4700,10 +4790,20 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
               人涉水时脚会踩进泥、身体被水托住，**整体略低**才是涉水。
            ③ 把脚点与速度喂给 `core/world/waterState.ts`：涟漪中心 = 这个脚点，
               所以波纹**跟着人走**，停下 1.5 s 内衰减干净。
-           玩家允许站在水里（脚在水面下 0.3 m 是正常的），不做游泳、不做浮力。 */
-        if (g && MOVE_ON) {
-            const wetNow = inPond(g.position.x, g.position.z, 0.6);
-            const pace = waterPaceAt(g.position.x, g.position.z);
+           空中不受水底阻力；水面接触在下面高度解算完后才决定。 */
+        let deckY = -Infinity;
+        if (g && MOVE_ON && !ride) {
+            // 只在可操作时推开宴会桌；切蛋糕、座位、过场不被挤走。站定和跳落也要校正。
+            const stepBefore = moving > 0 ? Math.hypot(g.position.x - preX, g.position.z - preZ) : 0;
+            deckY = g.userData.railCollide?.(g.position, preX, preZ) ?? -Infinity;
+            if (isControlEnabled && !locked && !frozen && !HOLD) pushBanquet(g.position, CHAR_R);
+            if (stepBefore > 1e-6) {
+                // 只有沿障碍物切线实际走出的距离才计入步态，正撞停下不能原地踏步。
+                moving *= Math.min(1, Math.hypot(g.position.x - preX, g.position.z - preZ) / stepBefore);
+                if (moving < .02) moving = 0;
+            }
+            const wetNow = motion.contact && !jump && inPond(g.position.x, g.position.z, 0.6);
+            const pace = wetNow ? waterPaceAt(g.position.x, g.position.z) : 1;
             if (wetNow && pace < 1 && moving > 0) {
                 g.position.x = preX + (g.position.x - preX) * pace;
                 g.position.z = preZ + (g.position.z - preZ) * pace;
@@ -4714,10 +4814,9 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                   因为下面那段贴地会把 y **整个覆写**成 `groundY + ...`，
                   写在前面等于白写（第一版就是这么踩的，出图完全看不出沉降）。
                `0.35 s` 是手感平滑的时间常数，不是艺术参数；真值（沉多深）在 `PACE_SINK`。 */
-            const sinkTarget = waterSinkAt(g.position.x, g.position.z);
+            const sinkTarget = wetNow ? waterSinkAt(g.position.x, g.position.z) : 0;
             const sinkK = 1 - Math.exp(-(d > 0 ? d : 1 / 60) / 0.35);
-            _sinkY.current += (sinkTarget - _sinkY.current) * sinkK;
-            setPlayerWaterState(g.position.x, g.position.z, moving, delta);
+            _sinkY.current = teleport ? sinkTarget : _sinkY.current + (sinkTarget - _sinkY.current) * sinkK;
         }
 
         // 悬浮感 ─────────────────────────────────────────────────────────────
@@ -4736,7 +4835,12 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         //       `?floatph=`   起伏相位（0..1）
         //   用户 m07241 原话：「**除了站立**，她走跑就没有双脚落地的时候」⇒
         //   站定时**不**加 `FLOAT_Y`（脚踩在地上），只有走起来才整体升起。
-        if (g) {
+        if (ride && g) {
+            // 车厢帧已按自己的斜面坐标放好乘客，不在此处把地板换回湖底。
+            moving = ride.walk;
+            _sinkY.current = 0;
+            setPlayerWaterState(preX, preZ, 0, delta, false, false);
+        } else if (g) {
             const e = uTime.value;
             // ★★ 用户 m01242 任务2：「人物是一个高度不变」。根因就在这里 ——
             //    她原来被钉死在常数 `CHAR_POS[1]` 上，于是：
@@ -4753,8 +4857,10 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             //    `worldHeightCPU` 对会场**刻意返回 0**。所以会场的表现与改造前
             //    逐字一致 —— 这是有意的：不为了新区域制造老区域的回归。
             //    月球/浅海才是这次要修的地方，而那里 CPU 与 GPU 是严格相等的。
-            const groundY = CHAR_POS[1] + worldHeightCPU(g.position.x, g.position.z) + _sinkY.current;
-            if (moving > 0.05) {
+            const groundY = CHAR_POS[1] + Math.max(deckY, worldHeightCPU(g.position.x, g.position.z) + pavingHeight(g.position.x, g.position.z));
+            let walkY = groundY + _sinkY.current;
+            const slopeFinish = slopeRef.current && SETTLE_ON && (landRef.current > 0 || (landDone.current && settleT.current < 1));
+            if ((moving > 0.05 || slopeFinish) && STRIDE > 1e-6) {
                 const wp = ((dist.current / STRIDE) % 1 + 1) % 1;
                 /* ★★★ 第二十二轮：起伏改成**每步一个抛物线**（一个循环 = 两个）。
                  *
@@ -4775,9 +4881,29 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                  *     两者在本文件里等价（`stepPhase` 也是 `dist/STRIDE` 的模），但这里显式写出来。 */
                 let sp2 = wp * 2; sp2 -= Math.floor(sp2);
                 const bob = FLOAT_BOB * (1 - Math.cos(2 * Math.PI * (sp2 - FLOAT_PH))) * 0.5;
-                g.position.y = groundY + FLOAT_Y + bob;
+                // Let the last floating step descend with the pose blend, not on
+                // key-up. During the first step the inverse blend eases it in.
+                const standing = slopeFinish && landDone.current && moving <= .05 ? settleT.current : slopeStand.current;
+                walkY += (FLOAT_Y + bob) * (1 - standing * standing * (3 - 2 * standing));
             } else {
-                g.position.y = groundY + Math.sin(e * 0.5) * BOB_AMP;
+                walkY += Math.sin(e * 0.5) * BOB_AMP;
+            }
+            if (Number.isFinite(deckY)) walkY = Math.max(groundY, walkY);
+            const { x, z } = g.position;
+            const depth = LOCOMOTION_ON ? pondDepthAt(x, z) : 0;
+            const speed = d > 1e-5 ? Math.hypot(x - preX, z - preZ) / d : 0;
+            const wasAirborne = !motion.contact;
+            stepLocomotion(motion, {
+                dt: frozen ? 0 : d, groundY, walkY, depth, waterY: depth > 0 ? waterYAt(x, z) + CHAR_POS[1] : 0,
+                speed, pressed: jump, held, teleport: teleport || (!posInit.current && depth > 0),
+            });
+            g.position.y = motion.y;
+            if (MOVE_ON) setPlayerWaterState(x, z, motion.speed, delta, motion.contact, motion.teleport);
+            if (!motion.canInteract) {
+                landRef.current = landSpeed.current = prevSpeed.current = 0;
+            } else if (wasAirborne && !keyDown) {
+                // 松开方向后，滑翔惯性到落地点为止，不把它当成松开 WASD 再补一步。
+                phys.current.speed = 0;
             }
         }
 
@@ -4796,7 +4922,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // 用**位置差分**而不是 `phys.speed` —— 后者是输入意图，
         // 而甩尾要对实际发生的位移负责（急停、转身、被推，都该甩）。
         if (g) {
-            if (!posInit.current) { lastPos.current.copy(g.position); posInit.current = true; }
+            if (!posInit.current || teleport || ride) { lastPos.current.copy(g.position); posInit.current = true; }
             if (d > 1e-4) {
                 // 夹一下，防止传送/首帧算出离谱的速度
                 vel.current.x = THREE.MathUtils.clamp((g.position.x - lastPos.current.x) / d, -40, 40);
@@ -4887,12 +5013,15 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
              *  通道内部把角度乘以这个权重 ⇒ 起步是"渐入"，不是"啪一下出现"。
              *  ⚠️ 站定时 `moving ≤ 0.05` 仍要喂 NaN（否则 landPulse 会停在半途），
              *     所以斜坡只乘**幅度**、不改相位的供给条件。 */
-            const onNow = moving > 0.05;
+            const onNow = moving > 0.05 && motion.canInteract;
             const wPrev = gaitWRef.current;
             gaitWRef.current += ((onNow ? 1 : 0) - gaitWRef.current)
                 * Math.min(1, d / Math.max(0.02, GAIT_FADE_SEC));
             if (gaitWRef.current < 0.002) gaitWRef.current = 0;
             secRef.current.gaitW = gaitWRef.current;
+            // The coach bypasses stepLocomotion. Never use stale terrain/water levels while riding or airborne.
+            secRef.current.hairBaseY = ride ? (g?.position.y ?? NaN)
+                : motion.contact && motion.mode !== 'swim' && !motion.teleport ? motion.groundY : NaN;
             /* ★ 第二十二轮：**起步脉冲**的时间轴。
              *  「从站定第一次进入走路」那一帧把 startT 归 0，之后累加；
              *  停步（gaitW 掉回 0）时置 −1 表示"不在起步期"。
@@ -5015,7 +5144,8 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // 运动学目标才有意义），**在 `prepareRender` 之前**（写完骨姿就交出去渲染）。
         // ⚠️ 用户 m08676 任务3(2) 之后这里加了 `!l.physics`：真物理的解算结果就写在
         //    这批骨上，再跑一遍一阶滞后等于把它**原样覆盖掉**（物理白算）。
-        if (!l.physics && !secFrozen.current) updateSecondary(secRef.current, d, vel.current.x, vel.current.z);
+        const specialPose = motion.airWeight > 0 || motion.swimWeight > 0 || motion.landingTime >= 0;
+        if (!l.physics && !secFrozen.current && !specialPose) updateSecondary(secRef.current, d, vel.current.x, vel.current.z);
 
         // ════════════════════════════════════════════════════════════════════════
         // ★★ 站定姿势合成 + 接地补偿（用户 m11917 任务1）
@@ -5031,7 +5161,14 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         //   （sep 0.4883 / qL 22.83°）就是被这个「到期停药」咬的。
         //   正确语义：`settleT` 是**持续的混合权重**（0→1 爬升后**保持在 1**），
         //   每一帧都拿「动画值 ↔ 绑定值」按这个权重混一次，动画就永远压不回来。
-        if (l && g && SETTLE_ON && !HOLD && moving <= 0.05 && (landDone.current || IDLE_STAND_ON)) {
+        const mountain = !!g && !specialPose && !ride && !frozen && !COL_SIT && motion.mode === 'ground'
+            && rangeAt(g.position.x,g.position.z)>0;
+        // The release frame has moving=0 but the last step is still queued. Do not
+        // inject one frame of standing before that step or change its X/Z travel.
+        const atRest = moving <= .05 && (landDone.current || IDLE_STAND_ON) && !(mountain && landRef.current > 0);
+        if (!mountain) slopeStand.current = 0;
+        else if (!atRest) slopeStand.current = Math.max(0, slopeStand.current - d / .20);
+        if (l && g && SETTLE_ON && !HOLD && (atRest || slopeStand.current > 0)) {
             if (!standRef.current) {
                 const bs = (l.model.mesh as any)?.skeleton?.bones as THREE.Bone[] | undefined;
                 const skel = ((l.model.mesh as any)?.skeleton ?? null) as THREE.Skeleton | null;
@@ -5120,8 +5257,9 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             const S = standRef.current;
             if (S && S.bones.length) {
                 // 平滑插值权重（smoothstep），避免起止处速度突变
-                settleT.current = Math.min(1, settleT.current + d / SETTLE_SEC);
-                const x = settleT.current;
+                if (atRest) settleT.current = Math.min(1, settleT.current + d / SETTLE_SEC);
+                if (mountain && atRest) slopeStand.current = settleT.current;
+                const x = mountain ? slopeStand.current : settleT.current;
                 const wgt = x * x * (3 - 2 * x);
                 // `Quaternion.slerp(qb, t)` = 把 **this** 朝 qb 挪 t。这里 this 就是
                 // `UPD(t)` 刚写上的动画值 ⇒ 得到「动画 ↔ 绑定」的混合。每帧 `UPD(t)`
@@ -5153,7 +5291,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                     return m;
                 };
 
-                if (FOOTLOCK_ON) {
+                if (FOOTLOCK_ON && motion.canInteract) {
                     if (S.drop === null) {
                         // ★ 一次定标：只量**相对量** —— 「把腿链摆成绑定姿势会让脚下沉多少」。
                         //   同一帧、同一个骨盆高度、同一条父链下分别量两次：
@@ -5187,7 +5325,8 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                     // 位移是线性的（`g.position.y` 加多少，脚骨世界 y 就变多少），
                     // 所以同一帧内一步到位；再乘 `wgt` 让它和腿的混合同步渐进，不会突然弹一下。
                     // 符号：`drop < 0`（脚更低）⇒ 修正为正 ⇒ 把整个人抬起来。
-                    g.position.y -= S.drop * wgt;
+                    if (!ride) motion.y -= S.drop * wgt * (1 - motion.swimWeight) * (1 - motion.airWeight);
+                    g.position.y = motion.y;
                 }
 
                 /* ★ 手动把骨矩阵推给 GPU。
@@ -5254,6 +5393,22 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                 }
             }
         }
+        // 站定合成和可选腿姿重写之后再混入游姿/滑翔，避免原地踩水被站姿冲回。
+        // 只在混合期间延后次级物理，让布料、头发读到最终父骨；常规步态维持原顺序。
+        if (specialPose) {
+            l.applyLocomotionPose(motion);
+            if (!l.physics && !secFrozen.current) updateSecondary(secRef.current, d, vel.current.x, vel.current.z);
+        }
+        if (ride?.seated) {
+            ride.hipHeight = .806 * CHAR_H / 1.62;
+            l.applyCoachPose();
+        }
+        // Uphill and downhill use the original G5 playhead, including footfall light timing.
+        const slope = slopeRef.current = g && mountain
+            ? l.applySlopePose(g, t / LOOP_DUR, moving, d, slopeStand.current) : null;
+        if (slope && g) motion.y = g.position.y;
+        l.glider?.update(motion, frozen ? 0 : d, held);
+        l.footLight?.update(motion, frozen ? 0 : d, t / LOOP_DUR, moving, !!ride || !g?.visible);
         // 只做准备：光照 uniform 同步 + 稀疏 morph compute。
         // 真正的渲染交给 Effects 里的 PostProcessing。
         l.pipeline.prepareRender(scene);

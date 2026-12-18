@@ -81,13 +81,16 @@
  */
 
 import * as THREE from 'three';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { QNUM, QSTR } from '../../core/utils/query';
 import { hash01 } from '../../core/venueRing';
 import { BANQUET_XZ } from '../../core/game/layout';
-import { worldHeightCPU } from '../../core/worldRegions';
+import { mountBanquet } from '../../core/world/banquetCollision';
+import { useGameStore2 } from '../../core/game/questStore';
+import { QUESTS } from '../../core/game/copy';
+import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 1. URL 开关与几何常量
@@ -538,7 +541,8 @@ function fitChairsToNpc(scene: THREE.Scene, root: THREE.Group): {
         ));
         if (!b) return;
         const p = v.setFromMatrixPosition(b.matrixWorld);
-        pelvises.push({ x: p.x, y: p.y, z: p.z });
+        // 把世界骨骼与椅子转到桌组的同一个局部坐标系。
+        pelvises.push({ x: p.x - root.position.x, y: p.y, z: p.z - root.position.z });
     });
     const rows: { i: number; pelvis: number; seat: number; scale: number }[] = [];
     if (!pelvises.length) return { n: 0, total: 0, rows };
@@ -1038,7 +1042,13 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
  * ════════════════════════════════════════════════════════════════════════════ */
 export function Banquet({ visible = true }: { visible?: boolean }) {
     const [group, setGroup] = useState<THREE.Group | null>(null);
+    const nearFeast = useGameStore2(s=>s.delivered.length >= QUESTS.length-2);
+    const prepare = visible || nearFeast || DEBUG;
     const scene = useThree((s) => s.scene);
+
+    useLayoutEffect(() => {
+        if (group && visible) return mountBanquet(group, TABLE_R, TABLE_H);
+    }, [group, visible]);
 
     /* ── 探针：坐姿几何核对（无头出图脚本用）────────────────────────────────
      * 为什么放在这儿：`NpcCrowd.tsx` 不归本文件负责，但「人到底有没有坐在
@@ -1062,13 +1072,14 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
             scene.traverse((o: THREE.Object3D) => {
                 if (/^banquet_chair_/.test(o.name)) {
                     box.setFromObject(o);
+                    o.getWorldPosition(v);
                     chairs.push({
                         name: o.name,
                         top: +box.max.y.toFixed(3),
                         bot: +box.min.y.toFixed(3),
                         h: +(box.max.y - box.min.y).toFixed(3),
-                        x: +o.position.x.toFixed(3),
-                        z: +o.position.z.toFixed(3),
+                        x: +v.x.toFixed(3),
+                        z: +v.z.toFixed(3),
                     });
                     return;
                 }
@@ -1119,7 +1130,7 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
     }, [scene, group]);
 
     useEffect(() => {
-        if (!BANQUET_ON) return;
+        if (!BANQUET_ON || !prepare || group) return;
         let cancelled = false;
         const sb: string[] = [];
         buildBanquet(sb).then((g) => {
@@ -1130,15 +1141,16 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
             console.error('[banquet] 构建失败', e);
         });
         return () => { cancelled = true; };
-    }, []);
+    }, [prepare, group]);
 
     /* 与 `VenuePropsReal` 同：相机退到 120 m 外就整体剔除（地形盘半宽只有
      * `TERRAIN_AREA/2 = 80 m`，再远会看到桌子悬在盘外）。 */
     const HIDE_R = 120;
     useFrame(({ camera }) => {
         if (!group) return;
-        const dx = camera.position.x - BANQUET_X;
-        const dz = camera.position.z - BANQUET_Z;
+        const x = camera.position.x - BANQUET_X, z = camera.position.z - BANQUET_Z;
+        nearestRegionCenter(x, z, 0, 0, group.position);
+        const dx = x - group.position.x, dz = z - group.position.z;
         group.visible = visible && dx * dx + dz * dz < HIDE_R * HIDE_R;
     });
 
@@ -1154,7 +1166,7 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
     const fitDone = useRef(false);
     const fitLast = useRef(-1);
     useFrame(() => {
-        if (!group || fitDone.current) return;
+        if (!group || !visible || fitDone.current) return;
         /* 前 20 s 每 12 帧试一次（人要一个个加载进来），之后降到每 60 帧，
          * 25 s 还没凑齐 15 就收工（先对上的那几把保持，不会回退）。 */
         const period = fitTick.current < 1200 ? 12 : 60;

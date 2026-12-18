@@ -19,8 +19,9 @@
  * 但不依赖它）。`name` 会进 `groupsByMat` 的 key，必须唯一。
  */
 import * as THREE from 'three/webgpu';
-import { vec2, vec3, vec4, float, positionLocal, fract, abs, clamp, mix, length, Fn, dot, smoothstep, texture, normalLocal } from 'three/tsl';
+import { vec2, vec3, vec4, float, positionLocal, positionGeometry, uv, fract, abs, clamp, mix, length, Fn, dot, smoothstep, texture, normalLocal } from 'three/tsl';
 import { QNUM } from './utils/query';
+import { rockTile } from './shaders/worldHeight';
 
 export interface ProcPart {
     name: string;
@@ -69,8 +70,9 @@ export interface ProcPart {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 const SLAB_DIR = '/textures/ground';
-/** `?slabtex=0`：关掉真实贴图，退回旧的纯程序化分支（回滚旋钮）。 */
-const SLAB_TEX_ON = QNUM('slabtex', 1) !== 0;
+/** 默认复用岩层细纹；显式 1 恢复扫描图，0 仍可退回无图分支。 */
+const SLAB_MODE = QNUM('slabtex', 2);
+const SLAB_TEX_ON = SLAB_MODE === 1;
 /** 一张贴图铺多少米。`?slabtexscale=` 可改。0.62 m ⇒ 1024 px 铺 62 cm ≈ 0.6 mm/texel。 */
 const SLAB_TILE = QNUM('slabtexscale', 0.62) || 0.62;
 /** `rocks_ground_06_diff_1k` 的**逐通道**线性均值（同 `groundMaterial.ts:138` 的 `LUM_ROCKS` 来源）。
@@ -153,13 +155,23 @@ export function preloadSlabTextures(): Promise<void> {
 function slabGrain(name: string, color: string, roughness = 0.90, flat = false): THREE.MeshStandardNodeMaterial {
     const m = stoneMat(name, color, roughness, flat);
     const base = vec3(m.color.r, m.color.g, m.color.b);
-    /* ⚠️⚠️ 量纲：`positionLocal` 是**归一化之后**的几何体坐标（`buildProcAsset()`
-     *  把整个件缩到「高度 = 1」，见本文件 `:251-263`）。石板归一化前的尺寸是
-     *  直径 0.92 m / 厚 0.13 m ⇒ 归一化后 **XZ 直径 ≈ 7.08、厚度 = 1**。
-     *  渲染时 `Forest.tsx` 再乘 `h = 0.13`（米）⇒ 世界尺寸回到 0.92 m。
-     *  所以下面所有「米」都要先除以 0.13 换成归一化单位，否则纹理会细到看不见
-     *  （这是本文件 `:251` 那条「量纲坑」的翻版，别再踩一次）。 */
-    const K = 1 / 0.13; // 归一化单位 / 米
+    if (SLAB_MODE === 2) {
+        m.colorNode = Fn(() => {
+            // r182 positionLocal already includes the instance scale and translation.
+            // Only positionGeometry is centred on the individual stone.
+            const rim = mix(.86,1,clamp(length(positionGeometry.xz).sub(2.6).div(.65),0,1));
+            const p = positionLocal;
+            // Cylinder side UVs unwrap the whole rim, independent of instance yaw.
+            const side = uv().mul(vec2(4*SLAB_TILE,.13));
+            const plane = abs(normalLocal.y).greaterThan(.65).select(p.xz,side);
+            const relief = texture(rockTile,plane.div(SLAB_TILE)).r;
+            const shade = relief.sub(.575).mul(SLAB_CONTRAST*2.5).add(1).max(.22);
+            return vec4(base.mul(shade).mul(rim),1);
+        })();
+        return m;
+    }
+    // Preserve the two legacy comparison modes (including their historical scale).
+    const K = 1 / 0.13;
 
     /* ── 有贴图：三平面投影 ────────────────────────────────────────────
      * 只做 `xz` 单投影会出问题：石板是七边棱柱，**侧壁是竖直面**，用 xz 投影

@@ -20,16 +20,12 @@ import {
   abs,
   texture,
   oneMinus,
-  struct,
-  Loop,
-  fract,
   select,
   dot,
 } from "three/tsl";
 import { rotateAxis } from "../../../core/shaders/terrainHelpers";
 import { DEFAULT_GRASS_AREA_SIZE } from "./config";
 import { safeNormalize2D, } from "../../../../packages/three-core/src/utils/tsl/math";
-import { easeOutCubic, easeOutExpo  } from "@core";
 
 // PCG Hash: no sin, no mod — stable and non-repeating (integer in -> random 0..1 out)
 const PCG_MUL = 747796405;
@@ -280,12 +276,11 @@ export function computeLightingNormal(near: number, far: number) {
 
 /**
  * Applies slope alignment rotation to align grass blade with terrain normal
- * Rotates position, tangent, side, and normal vectors to match terrain slope
+ * Rotates position, side, and normal vectors to match terrain slope
  */
 export function applySlopeAlignment(
   terrainNormal: any,
   lpos: any,
-  tangentRotated: any,
   sideRotated: any,
   normalRotated: any
 ) {
@@ -303,7 +298,6 @@ export function applySlopeAlignment(
   If(shouldRotate, () => {
     const axisNorm = normalize(axis);
     lpos.assign(rotateAxis(lpos, axisNorm, angle));
-    tangentRotated.assign(rotateAxis(tangentRotated, axisNorm, angle));
     sideRotated.assign(rotateAxis(sideRotated, axisNorm, angle));
     normalRotated.assign(rotateAxis(normalRotated, axisNorm, angle));
   });
@@ -449,6 +443,3 @@ export const applyCharacterPush = (
   
   return resultPos;
 };
-
-
-

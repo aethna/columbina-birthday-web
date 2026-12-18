@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useControls } from 'leva';
 import * as THREE from 'three/webgpu';
@@ -16,7 +16,7 @@ import {
     uTerrainSeed,
     uTerrainColor,
 } from '../core/shaders/uniforms';
-import { groundFogNode, updateGroundFog } from '../core/shaders/groundFog';
+import { groundFogNode, updateGroundFog, updateVistaAir, vistaAirNode } from '../core/shaders/groundFog';
 import { Terrain } from './Terrain';
 import { StarrySky } from './background/StarrySky';
 import { useGameStore } from '../core/store/gameStore';
@@ -28,22 +28,29 @@ import { VenueSky, MoonProps, SKY_MODE } from './background/VenueSky';
 import { VenueProps, PROPS_ON } from './venue/VenueProps';
 import { VenuePropsReal, REAL_ON } from './venue/VenuePropsReal';
 import { RegionProps } from './world/RegionProps';
-import { Forest } from './world/Forest';
+import { Forest, RailCanopy } from './world/Forest';
+import { Wildflowers } from './world/Wildflowers';
 /* ★ task-20：月坑浅水（`?craterwater=0` 关）。 */
 import { CraterWater } from './water/CraterWater';
+import { RailScene } from './rail/RailScene';
+import { RAIL_ON } from '../core/world/railway';
+import { useRailPanel } from '../core/world/railPanel';
 import { MoonShip } from './world/MoonShip';
 import { WingShip } from './world/WingShip';
 import { WingShipApi } from './world/WingShipApi';
-/* `SeaWater`（浅海海面）于 2026-10-11 随「删海」删除（用户 m05607）。文件已移入
- * `_回收站_20261008\删海_SeaWater_20261011`。 */
+import { CoastalSea } from './water/CoastalSea';
+import { COASTS, coastAt } from '../core/world/coasts';
 /* ★ 物理大气散射天空（three.js 官方 `webgpu_sky` 的 `SkyMesh`）。
    原来白天的天空只是 `Background.tsx` 里的**一条双色垂直渐变**，
    而水面在掠射角近 100% 镜面 —— 镜子里没东西可反射，所以「水显平」。
    `?psky=0` 可退回老路（渐变那条仍然在跑）。见该文件顶部注释。 */
 import { PhysicalSky } from './background/PhysicalSky';
 import { VENUE } from '../core/venuePalette';
-import { regionWeights, forestWeight, worldHeightCPU, CRATERS } from '../core/worldRegions';
-import { R_VIS, VISR_ON, useVisGate } from '../core/world/visRadius';
+import { regionWeights, forestWeight, worldHeightCPU, CRATERS, LAKE_ON, POND_R_OUT, REGION_BY_ID, FOREST_BLEND_OUT } from '../core/worldRegions';
+import { useRegion } from './world/stream';
+import { qualityProfile, retainVenueRing } from '../core/quality';
+import { tdiff, tdiffZ } from '../core/worldWrap';
+import { VISR_ON, useVisGate, advanceVista, VISTA_CLIP, VENUE_VIEW } from '../core/world/visRadius';
 /* 森林剔除半径：雾的远端从这份真值推导，别各写一个常数（见下方 FOREST_FOG_FAR 注释）。 */
 import { CULL_R } from '../core/forest';
 import { SkyClock, sunStateFor } from '../core/sky/sunCycle';
@@ -325,15 +332,54 @@ const SHIP_GATE_Z = CRATERS[0].z;
  *
  * 判据的唯一真值在 `core/world/visRadius.ts`（`R_VIS` / `?visr=`），本组件只是消费者。
  */
-function VisGate({ x, z, enabled = true, children }: {
-    x: number; z: number; enabled?: boolean; children: React.ReactNode;
+function VisGate({ x, z, enabled = true, children, radius }: {
+    x: number; z: number; enabled?: boolean; children: React.ReactNode; radius?:number;
 }) {
     const ref = useRef<THREE.Group>(null);
-    useVisGate(ref, x, z, enabled);
+    useVisGate(ref, x, z, enabled, radius);
     return <group ref={ref}>{children}</group>;
 }
 
+// 会场中央没有森林。比第一棵树进入绘制半径提前 10 米预取，回到中央再卸载。
+function ForestStream({visible}:{visible:boolean}) {
+    const started=useGameStore(s=>s.isGameStarted);
+    const riding=useRailPanel(s=>s.riding);
+    const nearTrees=useRef(new Set<number>());
+    const [loaded,setLoaded]=useState(false);
+    const edge=REGION_BY_ID.venue.r+FOREST_BLEND_OUT-CULL_R;
+    useFrame(({camera})=>{
+        if(!started) return;
+        const d=Math.hypot(tdiff(camera.position.x,0),tdiffZ(camera.position.z,0));
+        const next=d>=edge-(loaded?18:10);
+        if(next!==loaded) setLoaded(next);
+    });
+    return <>
+        {(loaded || QNUM('stream',1)===0) && <Forest visible={visible && !riding} nearTrees={nearTrees}/>}
+        {started && RAIL_ON && <RailCanopy visible={visible} riding={riding} nearTrees={nearTrees}/>}
+        {started && RAIL_ON && visible && <Wildflowers/>}
+    </>;
+}
+
+// 只保留默认树环的一份实例。远处仍由 VisGate 停绘，退出场景照常释放。
+function keepVenue() {
+    const travelling=useRailPanel.getState().riding || useGameStore.getState().characterRef?.current?.userData.locomotion?.mode==='glide';
+    return REAL_ON ? retainVenueRing(qualityProfile.tier,travelling) : travelling;
+}
+
+// Zone transitions must not re-render the grass and recompile its three
+// indirect meshes when the environment texture has finished loading.
+function MoonRegion({visible}:{visible:boolean}) {
+    const moonActive = useRegion(SHIP_GATE_X, SHIP_GATE_Z, POND_R_OUT+64);
+    const riding = useRailPanel(s=>s.riding);
+    return <>
+        <Terrain grassAreaSize={TERRAIN_AREA} moonActive={moonActive} />
+        {SKY_MODE !== 'fe' && moonActive && <RegionProps visible={visible} />}
+        {SKY_MODE !== 'fe' && (moonActive || riding) && <WingShipApi visible={visible} />}
+    </>;
+}
+
 export function WorldController() {
+    const venueActive = useRegion(VENUE_GATE_X,VENUE_GATE_Z,VENUE_VIEW+32,true,keepVenue);
     const setActiveTargets = useGameStore((state) => state.setActiveTargets);
     const setComponentReady = useGameStore((state) => state.setComponentReady);
     const { scene, camera } = useThree();
@@ -341,11 +387,15 @@ export function WorldController() {
     /* 一个常驻的**线性** Fog 对象，每帧只改它的 color / near / far（不重建，避免 GC）；
      * `FOG_ON = 0` 时把 `scene.fog` 摘掉 —— 让 three 走「无雾」那条着色分支。 */
     const fog = useMemo(() => new THREE.Fog(0x0d1522, VENUE_FOG_NEAR, VENUE_FOG_FAR), []);
+    const vista=useRef(0);
+    const groundClip=useMemo(()=>camera.far,[camera]);
     useEffect(() => {
         return () => {
             if (scene.fog === fog) scene.fog = null;
+            camera.far=groundClip;
+            camera.updateProjectionMatrix();
         };
-    }, [scene, fog]);
+    }, [scene, fog, camera, groundClip]);
 
     const debugMode = new URLSearchParams(window.location.search).get('debug') === 'true';
 
@@ -419,7 +469,8 @@ export function WorldController() {
 
     useEffect(() => {
         const targets: string[] = [];
-        if (enableGrass) targets.push('grass');
+        targets.push('grass'); // AsyncCompile 在禁草时也会完成，避免无就绪项卡住启动。
+        if (MMD_ON) targets.push('player');
         setActiveTargets(targets);
     }, [enableGrass, setActiveTargets]);
 
@@ -462,8 +513,25 @@ export function WorldController() {
          *     线性雾靠 (far - near) 的跨度决定「雾墙」的厚度，两个参数必须各自插值。 */
         fog.near = VENUE_FOG_NEAR + (FOREST_FOG_NEAR - VENUE_FOG_NEAR) * wf;
         fog.far = VENUE_FOG_FAR + (FOREST_FOG_FAR - VENUE_FOG_FAR) * wf;
-        // 月球：真空。far 推到 1e9 ⇒ smoothstep 恒为 0。
+        // 保留坑内真空，沿湖向林区连续过渡，不把 40m 的森林雾墙搬到水中央。
+        const toLake = Math.hypot(tdiff(camera.position.x,SHIP_GATE_X),tdiffZ(camera.position.z,SHIP_GATE_Z));
+        const lakeClear = LAKE_ON ? 1-THREE.MathUtils.smoothstep(toLake,POND_R_OUT+8,POND_R_OUT+40) : 0;
+        const sea=coastAt(camera.position.x,camera.position.z,97);
+        const seaClear=sea ? 1-THREE.MathUtils.smoothstep(Math.hypot(tdiff(camera.position.x,sea.cx),tdiffZ(camera.position.z,sea.cz)),61,97) : 0;
+        fog.far += seaClear * Math.max(0, 167-fog.far);
+        fog.far += lakeClear * Math.max(0, 360-fog.far);
         if (wr.moon > 0.001) fog.far = fog.far + 1e9 * wr.moon;
+        // Walking uses the same lightweight terrain and crown window as flight.
+        // Interaction distance, near props, collisions and grass remain local.
+        if (RAIL_ON) {
+            const m=useGameStore.getState().characterRef?.current?.userData.locomotion;
+            const riding=useRailPanel.getState().riding;
+            const v=vista.current=advanceVista(vista.current,riding,m,delta);
+            if(camera.far!==VISTA_CLIP){camera.far=VISTA_CLIP;camera.updateProjectionMatrix()}
+            fog.near += (74-fog.near)*v;
+            fog.far = riding ? 400 : Math.max(400,fog.far);
+            updateVistaAir(fog.near,(.0046 + .0007*wf)*(1-.18*v),riding ? 1 : 1-wr.moon);
+        }
         if (FOG_ON > 0) {
             if (scene.fog !== fog) scene.fog = fog;
         } else if (scene.fog === fog) {
@@ -501,15 +569,14 @@ export function WorldController() {
                 camera.position.y, gy,
                 dens, GF_HEIGHT, GF_MAX,
                 // 月球是真空：整片雾按月球权重压掉（关雾时 on 恒 0）
-                GF_ON * (1 - wr.moon),
+                GF_ON * (1 - Math.max(wr.moon,lakeClear,seaClear)),
                 GF_MIST_OBJ, GF_MIST_TOP_OBJ,
             );
         }
-        if (GF_ON > 0) {
-            if (scene.fogNode !== groundFogNode) scene.fogNode = groundFogNode;
-        } else if (scene.fogNode === groundFogNode) {
-            scene.fogNode = null;
-        }
+        // r182 prefers fogNode to scene.fog. Keep the optional ground mist
+        // separate, and respect ?fog=0 for the normal landscape.
+        const air = GF_ON > 0 ? groundFogNode : RAIL_ON && FOG_ON > 0 ? vistaAirNode : null;
+        if (scene.fogNode !== air) scene.fogNode = air;
     });
 
     return <>
@@ -522,20 +589,16 @@ export function WorldController() {
                 <PhysicalSky visible={enableEnv} />
             {/* 月亮 / 光晕 / 远景星球：霜月的天是夜空，缺省就摆在星夜里 */}
             <MoonProps />
-                <Terrain grassAreaSize={TERRAIN_AREA} />
-                {/* ★ task-20（用户 m02364 任务5）：月坑浅水。原蓝花环（`r 15~21.5`）改成
-                    一圈**贴地**的深蓝水面：顶点高度 = `worldHeightCPU + 0.30`（膝盖），
-                    所以碗形坑壁、飞船落位、碰撞全都不受影响（水面只是画上去的薄片）。
-                    材质/几何在 `components/water/CraterWater.tsx`，真值全部收在
-                    `core/world/waterState.ts`（半径/深度/涟漪/涉水阻尼）。
-                    `?craterwater=0` 关掉 ⇒ 回到 task-19 的暗蓝地面。 */}
+                <MoonRegion visible={enableEnv} />
+                {/* 水深和岸线与角色共用 waterState，水面独立剔除。 */}
                 <CraterWater />
+                {COASTS.map(coast=><CoastalSea key={coast.name} coast={coast}/>)}
                 {/* 会场道具：树木 / 石头 / 蘑菇 / 废墟建筑（老线摆位表 `wujien-layout.json`）
                     用 vite 的 Suspense 等它自己加载完；`?props=0` 关掉。
                     ★ 用户 m07996 第①条：树/建筑/柱子/石台换成 Poly Haven 的写实成品模型，
                     `?real=1`（缺省）走 `VenuePropsReal`，`?real=0` 退回原神那套 OBJ 做对照。 */}
-                {SKY_MODE !== 'fe' && PROPS_ON && (
-                    <VisGate x={VENUE_GATE_X} z={VENUE_GATE_Z} enabled={enableEnv}>
+                {SKY_MODE !== 'fe' && PROPS_ON && venueActive && (
+                    <VisGate x={VENUE_GATE_X} z={VENUE_GATE_Z} enabled={enableEnv} radius={VENUE_VIEW}>
                         {REAL_ON
                             ? <VenuePropsReal visible={enableEnv} />
                             : <VenueProps visible={enableEnv} />}
@@ -550,14 +613,9 @@ export function WorldController() {
                     `components/game/GameLayer.tsx` 按任务阶段控制（委托阶段是要收起来的）。
                     这个文件里的 `BANQUET_ON` 只作为「允许出现」的总开关转交给 GameLayer。 */}
 
-                {/* ★ 新区域（月球 / 浅海）的散置道具：月岩 / 坑缘巨石 / 遗迹 / 礁石。
-                    位置直接取 `worldHeightCPU()` 算好的 y —— 新区域的基础 FBM 被淡出到 0，
-                    只剩解析式，CPU 与 GPU 逐位同式 ⇒ **精确贴地**。
-                    区域是有限圆盘，所以一次性摆在世界坐标里，不需要跟相机流式加载。 */}
-                {SKY_MODE !== 'fe' && <RegionProps visible={enableEnv} />}
                 {/* 无主地带的无缝森林（用户 m05607 方案 B / m06230）。
                     实例化 + 以相机为中心 5×5 chunk 流式重算；`?forest=0` 可关。 */}
-                {SKY_MODE !== 'fe' && <Forest visible={enableEnv} />}
+                {SKY_MODE !== 'fe' && <ForestStream visible={enableEnv} />}
             {/* ⚠️ 2026-10-11 撤掉 `<GroundMist/>`（文件保留在 `world/GroundMist.tsx`，不再挂载）。
                 原因：**一块水平面在几何上做不到「贴着地面的雾」**。
                 雾面的透明度只能按**它自己那片元的位置**算（`positionWorld.xz`），
@@ -569,16 +627,6 @@ export function WorldController() {
                 ⇒ 用户 m02206 的要求「刷新范围内清晰、范围外朦胧」用**线性场景雾**就能精确做到：
                   线性雾的 `near` 就是「起雾距离」，把它设在草地圆盘半径上，
                   40 m 内雾权为 0（完全清晰），之外随距离渐浓 —— 不需要地面雾面。 */}
-
-                {/* ★★ task-15：三艘船**统一按相机距离剔除**（用户 10-20 反馈3：红线里圈的那艘
-                    飞船从会场 196 m 外还在画，实测 499,834 三角 = 全场最贵的一件远景）。
-                    缺省那艘是 `WingShipApi`（`?wapi=1`），另两个是 `?wing=1` / `?ship=1` 的备选；
-                    三者落点都在 `CRATERS[0]`（(0,-196)），所以共用一个圆心。
-                    站在会场（距坑 ~196 m）⇒ 完全不可见；站到坑边（< 40 m）⇒ 完整可见。
-                    `?visr=0` 关判据 ⇒ 回到改前的「永远画」。 */}
-                <VisGate x={SHIP_GATE_X} z={SHIP_GATE_Z} enabled={enableEnv}>
-                    {SKY_MODE !== 'fe' && <WingShipApi visible={enableEnv} />}
-                </VisGate>
 
                 {/* 备选 1：手搓解析几何版（比例照 Seedream 三视图推的，细节不如上面那个真模型）。
                      默认关，`?wing=1` 调出来对照。 */}
@@ -598,6 +646,7 @@ export function WorldController() {
             {/* 哥伦比娅本体（MMD `少女.pmx`，TSL 管线）。放在 env group 外面：
                 她是角色不是环境，`?mmd=0` 可关。 */}
             {MMD_ON && <MmdCharacter visible={enableEnv} />}
+            {RAIL_ON && MMD_ON && enableEnv && SKY_MODE !== 'fe' && <RailScene />}
 
             {/* 原神角色群像（用户 m00002 任务）：`公用区\模型` 下 15 个角色主模型，
                 一条共享 MMD TSL 管线 + 加载期烘焙的静态站姿，撒在半径 8~25 m 的环带里。
@@ -622,7 +671,7 @@ export function WorldController() {
                 它用 `useFrame(cb, 1)`（正 priority）**接管渲染** —— 从此 R3F 不再自动出图，
                 由 `PostFX` 里那句 `pp ? pp.render() : gl.render(...)` 负责。
                 放最后是习惯位（它是「屏幕后」的东西），实际执行顺序由 priority 决定。 */}
-            <PostFX />
+            {QNUM('pple', 0) <= 0 && <PostFX />}
 
             {/* Major components - toggle visibility instead of unmounting */}
             <AsyncCompile id="grass" onReady={setComponentReady} debug={debugMode}>

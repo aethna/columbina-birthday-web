@@ -125,6 +125,7 @@ export function useFPVCamera({
     if (!enabled || !isMobile) return;
 
     const isValidTouchArea = (t: Touch) => {
+      if (t.target instanceof Element && t.target.closest('[data-jump]')) return false;
       const isJoystickArea = (t.clientX < window.innerWidth * 0.4) && (t.clientY > window.innerHeight * 0.4);
       const isSideBarArea = (t.clientX > window.innerWidth * 0.85) && (t.clientY < window.innerHeight * 0.2);
       return !isJoystickArea && !isSideBarArea;

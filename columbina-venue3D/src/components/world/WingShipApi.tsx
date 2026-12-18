@@ -44,16 +44,21 @@
  * ⚠️ 写块注释时**不要让「星号+斜杠」连续出现**（别拿通配符去描述目录），
  *    那会提前把注释关掉（本轮踩过一次，报 `Unexpected reserved word`）。
  */
-import { useEffect, useState } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { useLocalAsset, useRegion } from './stream';
+import { qualityProfile } from '../../core/quality';
+import { VISR_ON, R_VIS } from '../../core/world/visRadius';
+import { useRailPanel } from '../../core/world/railPanel';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { QNUM } from '../../core/utils/query';
-import { CRATERS, worldHeightCPU } from '../../core/worldRegions';
+import { CRATERS, worldHeightCPU, LAKE_ON, POND_R_OUT, nearestRegionCenter } from '../../core/worldRegions';
 import { setShipKeepOut } from '../../core/world/keepOut';
 import { syncKeepOutUniforms } from '../grass/hooks/useGrassUniforms';
 import { placeOnTerrain } from './MoonShip';
 
 import shipGlbUrl from '../../assets/wingship_api/Ship01.glb?url';
+import lodUrl from '../../assets/wingship_api/Ship01-lod.glb?url';
 
 /** 总开关。**默认开**（这是用户点名要的那艘船）；`?wapi=0` 关掉。 */
 export const WAPI_ON = QNUM('wapi', 1)! > 0;
@@ -103,10 +108,10 @@ const API_METAL = QNUM('wmetal', 0.45)!;
 /** 自发光强度。GLB 没有 emissive 贴图，这里只给一点点，纯为夜景不塌成黑块。 */
 const API_EMIS = QNUM('wemis', 0.05)!;
 
-async function buildApi(sb: string[]): Promise<THREE.Group | null> {
+async function buildApi(url:string, sb: string[]): Promise<THREE.Group | null> {
     let gltf: any;
     try {
-        gltf = await new GLTFLoader().loadAsync(shipGlbUrl);
+        gltf = await new GLTFLoader().loadAsync(url);
     } catch (e) {
         sb.push(`[wingship-api] GLB 加载失败: ${e}`);
         return null;
@@ -194,29 +199,61 @@ async function buildApi(sb: string[]): Promise<THREE.Group | null> {
     return outer;
 }
 
+const lodOn=QNUM('shiplod',1)>0;
+const nearDistance=qualityProfile.tier==='high' ? 42 : 25;
+const loadShip=(url:string)=>async()=>{
+    const log:string[]=[];
+    const g=await buildApi(url,log);
+    if(!g) console.warn(log.join('\n'));
+    else g.name=url===lodUrl?'moon-ship-lod':'moon-ship-near';
+    return g;
+};
+const loadNear=loadShip(shipGlbUrl), loadFar=loadShip(lodUrl);
+const empty=async()=>null;
+
 export function WingShipApi({ visible = true }: { visible?: boolean }) {
-    const [obj, setObj] = useState<THREE.Group | null>(null);
+    const near = useRegion(API_X,API_Z,nearDistance+12);
+    const farModel = useLocalAsset(WAPI_ON && lodOn ? loadFar : empty);
+    const full = WAPI_ON && (!lodOn || (near && qualityProfile.tier!=='low'));
+    return WAPI_ON ? <ShipPair farModel={farModel} near={full} visible={visible} /> : null;
+}
 
-    useEffect(() => {
-        if (!WAPI_ON) return;
-        let dead = false;
-        const sb: string[] = [];
-        buildApi(sb)
-            .then((o) => { if (!dead && o) setObj(o); })
-            .catch((e) => console.warn('[wingship-api] 构建失败:', e))
-            .finally(() => { for (const s of sb) console.info(s); });
-        return () => { dead = true; };
-        // ⚠️ 这里**不能**加清理去 dispose 几何体：useMemo/一次性构建出来的资源
-        //    挂在 React 19 StrictMode 的「挂载→清理→再挂载」上会被提前释放，
-        //    但对象还在场景里照常提交 draw call ⇒
-        //    `TypeError: Failed to execute 'setIndexBuffer' ... not of type 'GPUBuffer'`。
-        //    船整个 app 生命周期都在场上，本来也不需要释放。
-    }, []);
-
-    if (!WAPI_ON || !obj) return null;
-    return (
-        <group visible={visible}>
-            <primitive object={obj} />
-        </group>
-    );
+function ShipPair({farModel,near,visible}:{farModel:THREE.Group|null; near:boolean; visible:boolean}) {
+    // Keep the cheap silhouette until the full mesh is ready. A separate child owns the full GLB.
+    return near ? <ShipDetail farModel={farModel} visible={visible}/> : <ShipView farModel={farModel} fullModel={null} visible={visible}/>;
+}
+function ShipDetail({farModel,visible}:{farModel:THREE.Group|null; visible:boolean}) {
+    const fullModel=useLocalAsset(loadNear);
+    return <ShipView farModel={farModel} fullModel={fullModel} visible={visible}/>;
+}
+function ShipView({farModel, fullModel,visible}:{farModel:THREE.Group|null;fullModel:THREE.Group|null;visible:boolean}) {
+    useFrame(({camera})=>{
+        const model=fullModel ?? farModel;
+        if(!model) return;
+        // While boarding, warm just the cheap silhouette in the real render pass.
+        // No extra render target or second GLB; restore before the next cull.
+        if(farModel && farModel.userData.warmY!==undefined){
+            farModel.position.y=farModel.userData.warmY;
+            delete farModel.userData.warmY;
+            farModel.traverse((o:THREE.Object3D)=>{if((o as THREE.Mesh).isMesh)o.frustumCulled=true});
+        }
+        const p=nearestRegionCenter(camera.position.x,camera.position.z,API_X,API_Z,model.position);
+        if(farModel && fullModel) { farModel.position.x=p.x; farModel.position.z=p.z; }
+        const d=Math.hypot(camera.position.x-p.x,camera.position.z-p.z);
+        const riding=useRailPanel.getState().riding;
+        const show=visible && (!VISR_ON || d < (LAKE_ON ? (riding ? 300 : POND_R_OUT+40) : R_VIS));
+        const detail=!!fullModel && (d<nearDistance || !farModel);
+        if (fullModel) fullModel.visible=show && detail;
+        if (farModel) farModel.visible=show && !detail;
+        if (farModel && visible && riding && !farModel.userData.prepared) {
+            farModel.userData.prepared=true;
+            if(d>POND_R_OUT+40){
+                farModel.userData.warmY=farModel.position.y;
+                farModel.position.y=camera.position.y-800;
+                farModel.visible=true;
+                farModel.traverse((o:THREE.Object3D)=>{if((o as THREE.Mesh).isMesh)o.frustumCulled=false});
+            }
+        }
+    });
+    return <>{farModel && <primitive object={farModel}/>}{fullModel && <primitive object={fullModel}/>}</>;
 }

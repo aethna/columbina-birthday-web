@@ -12,18 +12,19 @@
 
 | | 状态 | 体积 |
 |---|---|---|
-| 代码（`src/`、`packages/`、配置、`docs/`） | ✅ 已入库 | 约 **1.8 MB / 183 文件** |
-| 运行时素材（`public/` 下 models / venue / forest / columbina / textures …） | ❌ **未入库** | 约 **364.8 MB** |
-| 模型与贴图（`src/assets/`：`wingship_api/Ship01.glb` 26.97 MB、`moonship/*.obj+png` 1.5 MB） | ❌ **未入库** | 约 **28.4 MB** |
+| 代码（`src/`、`packages/`、配置、`build/mmdCompat.js`、`tests/`） | ✅ 已入库 | 不含运行素材 |
+| 运行时素材（`public/`） | ❌ **未入库** | 528 文件 |
+| 构建时模型与贴图（`src/assets/` 和 `build/flightMesh.json`） | ❌ **未入库** | 7 文件 |
 | `node_modules/`、`dist/`、`_logs/` | ❌ 不入库（`.gitignore` 已忽略前两项） | — |
 
-**素材合计约 393 MB，单独打包为 zip 交付**，不进 git 历史（原因见第 5 节）。
+**1.72 请向维护者索取完整包 `columbina-venue3D-assets-v1.72.zip`**（510,411,838 字节，535 个文件），不要用旧版 Release 代替。SHA-256：`febf53b64e7684d3c462f4267a54bea7f321bf0a2e2a085f79995782afe2ffce`。素材各有授权，使用前请查看随包说明，特别是列车模型仅限非商业使用。
 
-拿到素材后，解包到下面两个位置即可让仓库恢复成可构建状态：
+在本目录解压，保持下面的相对位置，保留代码中的 `build/mmdCompat.js`：
 
 ```
 columbina-venue3D/public/        ← zip 内 public/
 columbina-venue3D/src/assets/    ← zip 内 src/assets/
+columbina-venue3D/build/flightMesh.json  ← 风翼网格，构建和测试需要
 ```
 
 ---
@@ -38,22 +39,15 @@ columbina-venue3D/
 ├── tsconfig.json              （仅类型提示，构建不跑 tsc）
 ├── vite.config.js             base "/"、https、port 5181、outDir dist
 ├── src/
-│   ├── app/  components/  core/  ui/  debug/
+│   ├── app/  components/  core/  ui/
 │   ├── assets/                ← 需要从素材包解包
 │   └── index.jsx / style.css
 ├── packages/three-core/       本地工作区包（WebGPUCanvas、PostFX、音频、输入…）
 ├── docs/                      场景架构说明
 └── public/                     ← 需要从素材包解包
-    ├── models/    154.1 MB   PMX / PMD 角色模型
-    ├── venue/      82.3 MB   会场建筑与道具 + manifest.json
-    ├── forest/     52.6 MB   森林/植被
-    ├── columbina/  40.7 MB   角色本体 + 23 个 VMD 动作
-    ├── textures/   30.9 MB
-    ├── audio/       1.8 MB
-    ├── sky/         1.2 MB
-    ├── mmd/         0.7 MB   MMD 物理 wasm
-    ├── motion/      0.2 MB
-    └── fonts/       0.3 MB
+    ├── models/  columbina/  npc-textures/  mmd/  motion/
+    ├── venue/  forest/  rail/  textures/  basis/
+    └── audio/  sky/  fonts/  licenses/
 ```
 
 ---
@@ -61,8 +55,9 @@ columbina-venue3D/
 ## 3. 构建与本地预览
 
 ```bash
-# Node 20+；项目用 pnpm，npm 也可以
-pnpm install          # 或 npm install
+# 请先进入 columbina-venue3D 子目录。建议 Node 24（测试使用 registerHooks 和原生 TS 支持）。
+pnpm install --frozen-lockfile
+pnpm test
 pnpm dev              # https://localhost:5181  （vite.config.js 开了 https）
 pnpm build            # → dist/
 pnpm preview
@@ -115,8 +110,7 @@ location /venue3D/ {
 
 ## 5. 为什么素材不直接进 git
 
-- `public/` 364.8 MB + `src/assets/` 28.4 MB。git 会把每个版本的二进制完整存一份，改一次素材历史就翻一倍；
-- clone 一次要拉 400 MB，之后每次 `pull` 都变慢；
+- 大体积二进制会显著增加克隆及历史版本存储成本；
 - 仓库是 public，素材进了就等于公开可下载。
 
 推荐做法（三选一）：
@@ -125,7 +119,7 @@ location /venue3D/ {
 2. **GitHub Release 附件**——打一个 `assets-v1.zip`，clone 后下载解包，有版本号、不进 git 历史；
 3. **线下传输**——网盘/微信直接发。
 
-> **实际已采用：方案 2（GitHub Release 附件）**（2026-10-19 落地）
+> **仅供旧版本归档：方案 2（GitHub Release 附件，2026-10-19）。1.72 请使用第 1 节的独立包。**
 >
 > - 下载：<https://github.com/aethna/columbina-birthday-web/releases/tag/venue3d-assets-v1>
 > - 文件：`columbina-venue3D-assets-v1.zip`（306,110,433 字节 / 291.9 MB，zip 内 421 个条目）
@@ -133,7 +127,7 @@ location /venue3D/ {
 > - 解压位置：解到 `columbina-venue3D/` 下即可（zip 内就是 `public/` 与 `src/assets/`）
 > - 校验：`sha256sum columbina-venue3D-assets-v1.zip` 应与上面一致
 >
-> 线上站点 <https://3d.columbina520.com/> 的运行时素材即来源于这个包。
+> 旧包缺少列车、风翼和新贴图，无法构建 1.72。
 
 若选 1 或 2，建议仓库里保留一份 `assets-manifest.json`（文件名 + 大小 + sha256，几 KB 文本），
 用来校验「代码版本 ↔ 素材版本」是否错配。需要的话我们可以生成。
@@ -149,11 +143,6 @@ location /venue3D/ {
 
 ---
 
-## 7. 下一步
+## 7. 更新范围
 
-请库主在 **A / B / C** 里选一个，我们据此：
-
-1. 改 `base` 与 151 处资源路径（C 除外）；
-2. 生成 `assets-manifest.json`；
-3. 把 393 MB 素材包按选定方式交付（服务器目录 / Release 附件 / 网盘）；
-4. 本地构建 + 验证 `https://…/venue3D/` 能跑通后再交付产物。
+本目录是独立 WebGPU 会场。构建和预览均在本目录内执行，不要将产物覆盖到主站、小游戏或 2D 会场。

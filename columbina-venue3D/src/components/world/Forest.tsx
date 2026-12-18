@@ -17,18 +17,24 @@
  * **不保存任何地图数据** —— 这正是「随机地图种子」的意思（判据 N：确定性）。
  *
  * ── 叶色 ────────────────────────────────────────────────────────────
- * 树按位置分到钴蓝 / 青绿两种（`core/leafTint.ts`），所以一屏里两色混长，
- * 和 `公用区\背景素材\素材\背景素材2.png`（钴蓝）/ `背景素材4.png`（青绿）同族。
+ * 北林保留钴蓝 / 青绿两种（`core/leafTint.ts`），南林按世界坐标和树种着色。
+ * 叶色作为实例属性上传，树皮不参与染色。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three/webgpu';
 import { useFrame, useThree } from '@react-three/fiber';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { QNUM, QSTR } from '../../core/utils/query';
-import { CHUNK, FOREST_ASSETS, DEFAULT_FOREST_SEED, collectForest } from '../../core/forest';
-import { LEAF_TINTS, LEAF_NAME_RE, makeLeafMaterial, makeCutoutMaterial, applyBarkShade, setLeafVertexShade, setLeafWind, setWindAmp, setEmisFade } from '../../core/leafTint';
+import { CHUNK, FOREST_ASSETS, activeForestKeys, ACTIVE_FOREST_SEED as SEED, collectForest, CANOPY_RADIUS, createTreeWindow, needsCrown, treeCellId } from '../../core/forest';
+import { VISTA_CLIP } from '../../core/world/visRadius';
+import { LEAF_NAME_RE, makeLeafMaterial, makeCutoutMaterial, applyBarkShade, setLeafVertexShade, setLeafWind, setWindAmp, setEmisFade } from '../../core/leafTint';
 import { buildProcAsset, preloadSlabTextures } from '../../core/forestProc';
 import { resetTreeColliders, addTreeCollider } from '../../core/world/treeCollide';
+import { releaseMeshes } from './stream';
+import { balanceBoulder, bindUnderstoryView } from './understory';
+import { uSkyBlend } from '../../core/shaders/uniforms';
+import { leafSpray, treeForm, treeForms, treePrototype, reduceLeafGeometry } from './vistaTrees';
+import { qualityProfile } from '../../core/quality';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const FOREST_ON = QNUM('forest', 1)! > 0;
@@ -59,7 +65,6 @@ setWindAmp(LEAF_WIND_AMP);
 const LEAF_EMIS_FADE_NEAR = QNUM('lefade', 30)!;
 const LEAF_EMIS_FADE_FAR = QNUM('lefar', 85)!;
 setEmisFade(LEAF_EMIS_FADE_NEAR, LEAF_EMIS_FADE_FAR);
-const SEED = QNUM('fseed', DEFAULT_FOREST_SEED)!;
 
 /** 树皮色。Poly Haven 的 `island_tree_03_branches` 反照率**偏灰白**，
  *  直出是「白珊瑚」不是树 ⇒ 乘一层暖褐。`?bark=` 可覆盖。 */
@@ -83,7 +88,7 @@ const BARK_TINT = new THREE.Color(QSTR('bark') ?? '#b0aca4');
  *  新树形把 `trunk_h` 降到 1.5~8 m，锚点归一化取 5.0 覆盖大多数物种。 */
 const BARK_AO_FLOOR = QNUM('barkao', 0.42)!;
 const BARK_AO_TOP = QNUM('barkaoTop', 5.0)!;
-/** 石头色。`f_boulder` 在正午像白瓷，压暗一档。 */
+/** 小石头的色调。巨石单独跟随昼夜变化。 */
 const ROCK_TINT = new THREE.Color('#8b8175');
 /** 树冠加厚：叶组几何体围绕树干轴的水平放大倍率（见 `buildForest` 里的说明）。 */
 const LEAF_SPREAD = QNUM('leafspread', 1.12)!;
@@ -144,8 +149,9 @@ interface Slot {
     mesh: THREE.InstancedMesh;
     /** 属于哪个素材（`collectForest` 返回的 `p.key`）。 */
     key: string;
-    /** 叶色槽：只吃 `p.tint === leafTint` 的件；`null` = 所有件都吃（树干/树枝/石头…）。 */
-    leafTint: number | null;
+    /** 仅叶材质自有的实例色。树干、树枝、石头等没有此属性。 */
+    foliage?: THREE.InstancedBufferAttribute;
+    saveInstances?: ()=>void;
 }
 
 interface Built {
@@ -172,7 +178,7 @@ const _e = new THREE.Euler();
 /* 零尺度占位矩阵已随第七轮修法删除：槽位不再用「count=1 + 零尺度」冒充实例，
  * 改为「首次 refill() 拿到真实数据才进场景」。见 `add()` 里那段长注释。 */
 
-async function buildForest(): Promise<Built> {
+async function buildForest(cancelled:()=>boolean): Promise<Built> {
     const loader = new GLTFLoader();
     const group = new THREE.Group();
     group.name = 'forest';
@@ -187,7 +193,8 @@ async function buildForest(): Promise<Built> {
      * 失败不阻塞：`preloadSlabTextures()` 内部已 catch，这里再兜一层。 */
     await preloadSlabTextures().catch(() => { });
 
-    for (const key of Object.keys(FOREST_ASSETS)) {
+    for (const key of activeForestKeys) {
+        if (cancelled()) return { group, slots, byKey, loaded, missing };
         const def = FOREST_ASSETS[key];
         /* ── 按材质把子网格合并 ─────────────────────────────────────
          * Blender 导出的每株植物都是**一堆独立小面片**（`f_grass_a` 有 **17** 个 Plane 子网格、
@@ -287,7 +294,10 @@ async function buildForest(): Promise<Built> {
         if (def.leafy) {
             for (const { mat, geos } of groupsByMat.values()) {
                 if (!LEAF_NAME_RE.test(String(mat?.name || ''))) continue;
-                for (const g of geos) g.scale(LEAF_SPREAD, LEAF_SPREAD_Y, LEAF_SPREAD);
+                for (const g of geos) {
+                    g.scale(LEAF_SPREAD, LEAF_SPREAD_Y, LEAF_SPREAD);
+                    reduceLeafGeometry(g,qualityProfile.tier);
+                }
             }
         }
 
@@ -338,9 +348,9 @@ async function buildForest(): Promise<Built> {
             // 「剪影卡片」：GLTF 标了透明/抠图，但贴图其实没有 alpha 通道（全是黑底 JPG）
             const isCard = !isLeaf && (src?.transparent === true || (src?.alphaTest ?? 0) > 0);
 
-            const add = (tint: number, mat: THREE.Material, leafTint: number | null) => {
+            const add = (mat: THREE.Material, foliage?: THREE.InstancedBufferAttribute) => {
                 const im = new THREE.InstancedMesh(geo, mat, CAP);
-                im.name = `${key}|${gIdx}|${tint}`;
+                im.name = `${key}|${gIdx}|0`;
                 im.castShadow = false;
                 im.receiveShadow = false;
                 // 实例散布在 160 m 见方里，基础包围球只有模型本身那么大 ⇒
@@ -375,7 +385,8 @@ async function buildForest(): Promise<Built> {
                  *   `updateRanges` 增量上传（`setMatrixAt` 不登记范围），`needsUpdate` 不见得
                  *   会把整块 100 KB 的矩阵数组推上去 —— 这正是上一版回归的疑点。 */
                 im.count = 0;
-                const slot: Slot = { id: im.name, mesh: im, key, leafTint };
+                const slot: Slot = { id: im.name, mesh: im, key, foliage };
+                if (/^f_(grass_|shrub_|pebbles$)/.test(key))slot.saveInstances=bindUnderstoryView(im);
                 slots.push(slot);
                 let arr = byKey.get(key);
                 if (!arr) { arr = []; byKey.set(key, arr); }
@@ -389,12 +400,16 @@ async function buildForest(): Promise<Built> {
                  * ⚠️ 不带就开 ⇒ `attribute('color')` 取到全 0 ⇒ 整片森林变黑。 */
                 const hasVCol = !!geo.getAttribute('color');
                 setLeafVertexShade(LEAF_VSHADE_ON && hasVCol);
-                // 两种叶色各一个 InstancedMesh（材质不同，不能靠 instanceColor）
-                for (let t = 0; t < LEAF_TINTS.length; t++) {
-                    add(t, makeLeafMaterial(src, LEAF_TINTS[t], LEAF_GAIN, LEAF_EMIS), t);
-                }
+                // 共用白色底材质，实例色只乘 RGB，不影响亮度抠图。夜间自发光也沿用同一颜色。
+                const foliage = new THREE.InstancedBufferAttribute(new Float32Array(CAP*3),3);
+                geo.setAttribute('sprayTint',foliage);
+                const tint = THREE.TSL.attribute('sprayTint','vec3');
+                const mat = makeLeafMaterial(src,'#ffffff',LEAF_GAIN,LEAF_EMIS);
+                mat.colorNode = mat.colorNode.mul(THREE.TSL.vec4(tint,1));
+                if(mat.emissiveNode)mat.emissiveNode = mat.emissiveNode.mul(tint);
+                add(mat,foliage);
             } else if (isCard) {
-                add(0, makeCutoutMaterial(src, FOREST_GAIN, FOREST_EMIS), null);
+                add(makeCutoutMaterial(src, FOREST_GAIN, FOREST_EMIS));
             } else if (def.leafy) {
                 /* ★ 2026-10-11 m08938「树干不是自发光」：树干叠一层**高度遮蔽**。
                  *
@@ -432,7 +447,7 @@ async function buildForest(): Promise<Built> {
                  *  叶色槽照常出图 ⇒ 树冠浮在半空、下面一根杆都没有。
                  *  取证：`_tools/spec-tree7.json` 的 eval 里把 map 名含 `leaf_atlas` 的全部
                  *  `visible=false`，出图 `V2_trunkonly.png` 只剩地形和石头，一棵树干都没有。 */
-                add(0, src, null);
+                add(src);
             } else {
                 if (src && src.color) {
                     /* 反照率校正**只对下载来的素材**做：程序化素材（蘑菇/石板）
@@ -445,7 +460,7 @@ async function buildForest(): Promise<Built> {
                     src.color.multiplyScalar(FOREST_GAIN);
                     src.needsUpdate = true;
                 }
-                add(0, src, null);
+                add(src);
             }
         }
     }
@@ -462,8 +477,11 @@ async function buildForest(): Promise<Built> {
     return { group, slots, byKey, loaded, missing };
 }
 
-function refill(built: Built, camX: number, camZ: number, seed: number): { total: number; capped: number; per: Record<string, number> } {
+type NearTrees = { current: Set<number> };
+
+function refill(built: Built, camX: number, camZ: number, seed: number, nearTrees?: NearTrees): { total: number; capped: number; per: Record<string, number> } {
     const cursor = new Map<Slot, number>();
+    const supplied=new Set<number>();
     let total = 0;
     let capped = 0;
     /* ★★ 2026-10-23 第九轮：树干碰撞体跟着实例一起重建（用户反馈 3「人物直接穿过树干」）。
@@ -472,8 +490,7 @@ function refill(built: Built, camX: number, camZ: number, seed: number): { total
      *  世界树干半径 = `frac(key) × h × sxz` —— 这是**唯一**能拿到真实实例尺寸的时机。
      *  去读 InstancedMesh 的实例矩阵反解世界坐标要多走一层 GPU buffer，得不偿失。
      *
-     *  ⚠️ 发布点必须在 `for (const slot of list)` **外面**：一个道具可能对应两个叶色槽
-     *     （`slot.leafTint !== null` 那条 continue），写在里面会让同一棵树重复注册两次。
+      *  ⚠️ 发布点必须在 `for (const slot of list)` **外面**，以免按不同材质把同一棵树重复注册。
      *  ⚠️ 森林按相机铺、32 m 一次 `refill()` ⇒ 这里是整表重建，不是增量追加。 */
     resetTreeColliders();
     collectForest(camX, camZ, seed, (p) => {
@@ -482,8 +499,6 @@ function refill(built: Built, camX: number, camZ: number, seed: number): { total
         total++;
         addTreeCollider(p.key, p.x, p.z, p.h, p.sxz);
         for (const slot of list) {
-            // 叶色槽只吃对上色的件；树干/树枝/石头等 `leafTint === null`，两色都要长
-            if (slot.leafTint !== null && slot.leafTint !== p.tint) continue;
             const i = cursor.get(slot) ?? 0;
             if (i >= CAP) { capped++; continue; }
             cursor.set(slot, i + 1);
@@ -493,8 +508,11 @@ function refill(built: Built, camX: number, camZ: number, seed: number): { total
             _s.set(Math.max(0.01, p.h * p.sxz), p.h, Math.max(0.01, p.h * p.sxz));
             _m.compose(_p, _q, _s);
             slot.mesh.setMatrixAt(i, _m);
+            if(slot.foliage&&p.leafRGB)slot.foliage.setXYZ(i,...p.leafRGB);
+            if (FOREST_ASSETS[p.key].leafy) supplied.add(treeCellId(p));
         }
     });
+    if (nearTrees) nearTrees.current=supplied;
     const per: Record<string, number> = {};
     for (const s of built.slots) {
         const n = cursor.get(s) ?? 0;
@@ -511,8 +529,11 @@ function refill(built: Built, camX: number, camZ: number, seed: number): { total
          *   离开森林区块时 `count` 归 0 但对象仍在场景里——这是**允许**的，因为
          *   「定格」只发生在它第一次被扫到的那一帧，而那一帧一定已经是真实数据。 */
         s.mesh.count = n;
+        s.saveInstances?.();
         if (n > 0) {
-            s.mesh.instanceMatrix.needsUpdate = true;
+            // Static ground cover publishes its compacted prefix in onBeforeRender.
+            if(!s.saveInstances)s.mesh.instanceMatrix.needsUpdate = true;
+            if(s.foliage)s.foliage.needsUpdate=true;
             per[s.id] = n;
             if (!s.mesh.parent) built.group.add(s.mesh);
         }
@@ -686,7 +707,90 @@ function warmStep(built: Built, camX: number, camZ: number, W: WarmState, frameD
     warmPublish(W);
 }
 
-export function Forest({ visible = true }: { visible?: boolean }) {
+function crownBatch(form:string,mat:THREE.Material) {
+    const g=new THREE.BufferGeometry(), data=treePrototype(form,qualityProfile.tier);
+    for(const name of ['position','normal','color','uv'] as const){
+        g.setAttribute(name,new THREE.Float32BufferAttribute(data[name],name==='uv'?2:3));
+    }
+    g.setIndex(data.index);
+    const shade=new THREE.InstancedBufferAttribute(new Float32Array(1024*3),3);
+    g.setAttribute('sprayTint',shade);
+    const mesh=new THREE.InstancedMesh(g,mat,shade.count);
+    mesh.name='林冠·'+form;
+    mesh.count=0;
+    return {mesh,shade};
+}
+
+export function RailCanopy({visible,riding,nearTrees}:{visible:boolean; riding:boolean; nearTrees:NearTrees}) {
+    const canopy=useMemo(()=>{
+        const cache=createTreeWindow(SEED);
+        const spray=new THREE.CanvasTexture(leafSpray());
+        const mat=new THREE.MeshLambertNodeMaterial({vertexColors:true,side:THREE.DoubleSide,alphaTest:.34});
+        // 木质部分用负 U 标记，不沾叶色，也不被叶片镂空裁掉。
+        const {texture,uv,attribute,vec2,vec3,vec4,diffuseColor,mix,step,fract,smoothstep}=THREE.TSL;
+        const leaf=step(-.5,uv().x), dab=texture(spray,uv());
+        // 掠视下极窄叶片会读到整张图的平均 alpha；在局部 UV 边缘明确收口，
+        // 避免大 mip 露出矩形直边或边上微小负 U 被当作树干。
+        const radial=vec2(fract(uv().x.mul(3)),uv().y).sub(.5).length();
+        const opacity=dab.a.mul(smoothstep(.40,.49,radial).oneMinus());
+        const tint=attribute('sprayTint','vec3');
+        mat.colorNode=vec4(mix(vec3(1),tint.mul(dab.r).mul(1.45),leaf),mix(1,opacity,leaf));
+        mat.emissiveNode=diffuseColor.rgb.mul(uSkyBlend.oneMinus().mul(.43));
+        const group=new THREE.Group();
+        group.name='林海·远冠';
+        // 同一树形用满一批才扩展，首帧只挂非空网格。
+        const batches=new Map(treeForms.map(form=>[form,{cursor:0,pages:[crownBatch(form,mat)]}]));
+        let lastX=Infinity,lastZ=Infinity;
+        let lastNear: Set<number> | null = null;
+        function update(x:number,z:number, supplied:Set<number>|null) {
+            if(lastNear===supplied && (x-lastX)**2+(z-lastZ)**2<1)return;
+            lastNear=supplied;
+            lastX=x;lastZ=z;
+            const tiles=cache.update(x,z);
+            for(const b of batches.values()){
+                b.cursor=0;
+                for(const {mesh} of b.pages)mesh.count=0;
+            }
+            for(const tile of tiles.values())for(const tree of tile){
+                const d2=(tree.x-x)**2+(tree.z-z)**2;
+                if(d2>=CANOPY_RADIUS**2 || !needsCrown(tree,supplied))continue;
+                const fade=1-THREE.MathUtils.smoothstep(Math.sqrt(d2),CANOPY_RADIUS-CHUNK,CANOPY_RADIUS);
+                const h=tree.h*fade;
+                const w=h*tree.sxz;
+                const form=treeForm(tree.key,tree.rot), b=batches.get(form)!;
+                if(b.pages[b.cursor].mesh.count===b.pages[b.cursor].shade.count){
+                    if(++b.cursor===b.pages.length)b.pages.push(crownBatch(form,mat));
+                }
+                const batch=b.pages[b.cursor], mesh=batch.mesh, count=mesh.count++;
+                _p.set(tree.x,tree.y-.24,tree.z);
+                _q.setFromEuler(_e.set(0,tree.rot,0));
+                mesh.setMatrixAt(count,_m.compose(_p,_q,_s.set(w,h,w)));
+                const [r,g,blue]=tree.leafRGB!,gain=.86+.22*Math.sin(tree.rot*3);
+                batch.shade.setXYZ(count,r*gain,g*gain,blue*gain);
+            }
+            for(const b of batches.values())for(const {mesh,shade} of b.pages){
+                mesh.visible=mesh.count>0;
+                if(!mesh.visible)continue;
+                mesh.instanceMatrix.needsUpdate=true;
+                shade.needsUpdate=true;
+                mesh.computeBoundingSphere();
+                if(!mesh.parent)group.add(mesh);
+            }
+        }
+        return {mesh:group,update,dispose:()=>{
+            releaseMeshes([...batches.values()].flatMap(b=>b.pages.map(p=>p.mesh)),false);
+            spray.dispose();
+        }};
+    },[]);
+    useEffect(()=>canopy.dispose,[canopy]);
+    useFrame(({camera})=>{
+        canopy.mesh.visible=FOREST_ON && visible && (riding || camera.far===VISTA_CLIP);
+        if(canopy.mesh.visible) canopy.update(camera.position.x,camera.position.z,riding?null:nearTrees.current);
+    });
+    return FOREST_ON ? <primitive object={canopy.mesh}/> : null;
+}
+
+export function Forest({ visible = true,nearTrees }: { visible?: boolean; nearTrees?:NearTrees }) {
     const camera = useThree((s: any) => s.camera);
     /* 只读诊断（2026-10-22 第五轮）：判定「R3F 真正渲染的 scene」是不是森林组所在的那棵 ——
      * 若两者不是同一对象，实例数据再正确也不会出现在画面里。 */
@@ -732,31 +836,52 @@ export function Forest({ visible = true }: { visible?: boolean }) {
             const missing: ForestMissing[] = [{ key: '<build>', url: '', error: errText(e) }];
             console.error('[forest] 构建失败（整片森林没有生成）:', e);
             (window as any).__forestBuildError = errText(e);
-            (window as any).__forestMissing = { missing, missingCount: 1, assets: Object.keys(FOREST_ASSETS).length, loaded: 0, ok: false };
+            (window as any).__forestMissing = { missing, missingCount: 1, assets: activeForestKeys.length, loaded: 0, ok: false };
             (window as any).__forest = {
                 total: 0, capped: 0, per: {}, cell: [0, 0], seed: SEED,
-                missing, missingCount: 1, assets: Object.keys(FOREST_ASSETS).length, loaded: 0,
+                missing, missingCount: 1, assets: activeForestKeys.length, loaded: 0,
                 buildFailed: true, ok: false,
             };
         };
-        buildForest().then((b) => {
-            if (dead) return;
+        let owned:Built|null=null;
+        // 预热队列里的槽可能不在 group 中。石板的两张 TSL 纹理由 forestProc 共享。
+        const release=(b:Built)=>{
+            // r182: storage bindings are not in geometry.getAttributes(). Release
+            // the six private buffers via the owning renderer, even after warm-up.
+            for(const s of b.slots)if(s.saveInstances)r3fGl._attributes?.delete(s.mesh.instanceMatrix);
+            releaseMeshes(b.slots.map(s=>s.mesh));
+        };
+        buildForest(()=>dead).then((b) => {
+            if (dead) { release(b); return; }
+            owned=b;
             /* 构建完成那一刻就把 `missing` 挂出去（不必等相机跨 chunk）——
              * 「一个素材都没加载出来」必须在用户还没走动时就能读到。 */
             (window as any).__forestMissing = {
                 missing: b.missing,
                 missingCount: b.missing.length,
-                assets: Object.keys(FOREST_ASSETS).length,
+                assets: activeForestKeys.length,
                 loaded: b.loaded,
                 ok: b.loaded > 0 && b.missing.length === 0,
             };
             setBuilt(b);
-        }).catch(publishFail);
-        return () => { dead = true; };
+        }).catch(e=>{if(!dead)publishFail(e)});
+        return () => {
+            dead = true;
+            if(owned) release(owned);
+            resetTreeColliders();
+            if(nearTrees) nearTrees.current=new Set();
+            const w=window as any;
+            if (w.__forestRoot===owned) {
+                delete w.__forestRoot; delete w.__forestCamObj; delete w.__forestDbg;
+                delete w.__forest; delete w.__forestWarm; delete w.__forestMissing;
+            }
+        };
     }, []);
 
     useFrame((_state, delta) => {
-        if (!built || !camera) return;
+        if (!built || !camera || !visible) return;
+        const rocks=built.byKey.get('f_boulder');
+        if(rocks)for(const slot of rocks)balanceBoulder(slot.mesh.material as THREE.MeshStandardMaterial,uSkyBlend.value,FOREST_GAIN);
         /* 只读诊断句柄（2026-10-22 第五轮）：`__forestCam` 只有位置，查不出
          * 「树到底在不在视锥里」——同一坐标 `?cam` 自由相机看得见整片林、
          * 第三人称一棵都看不见，必须拿相机矩阵把实例逐件投影到 NDC 才能定因。
@@ -788,7 +913,7 @@ export function Forest({ visible = true }: { visible?: boolean }) {
 
         if (!moved) return;
         lastCell.current = { x: cx, z: cz };
-        const st = refill(built, camera.position.x, camera.position.z, SEED);
+        const st = refill(built, camera.position.x, camera.position.z, SEED, nearTrees);
         /* refill 之后：已经挂进场景的槽位（有真实数据）已经付过一次性成本，
          * 从预热队列里剔除；剩下的继续在后续帧预热，供下一次换格用。 */
         if (WARM_ON && warmRef.current) {
@@ -811,7 +936,7 @@ export function Forest({ visible = true }: { visible?: boolean }) {
             seed: SEED,
             missing: built.missing,
             missingCount: built.missing.length,
-            assets: Object.keys(FOREST_ASSETS).length,
+            assets: activeForestKeys.length,
             loaded: built.loaded,
             buildFailed: false,
             ok: st.total > 0 && built.missing.length === 0,

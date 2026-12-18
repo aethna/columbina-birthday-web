@@ -2,6 +2,8 @@ import { useGameStore, CameraMode, selectFreezeLook } from '../../core/store/gam
 import { CameraControls } from '@react-three/drei';
 import { useFPVCamera } from './hooks/useFPVCamera';
 import { useFollowCamera } from './hooks/useFollowCamera';
+import { openingView } from './openingView';
+import { QNUM, QSTR } from '../../core/utils/query';
 import { useCallback, useEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
@@ -12,6 +14,7 @@ type Props = {
 
 export const CAMERA_POSITION = new THREE.Vector3(-4, 2, -0.5);
 export const CAMERA_LOOKAT = new THREE.Vector3(0, 1, 0);
+const INTRO_CAM = QNUM('introcam', 1) !== 0 && !QSTR('char') && !QNUM('colsit', 0);
 
 export function CameraViewControl({ boneName = '頭' }: Props) {
   const cameraMode = useGameStore((state) => state.cameraMode);
@@ -26,6 +29,8 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
   const freezeLook = useGameStore(selectFreezeLook);
 
   const controlsRef = useRef<CameraControls>(null);
+  const openingLead = useRef({ x: 0, z: 0 });
+  const camera = useThree((s) => s.camera);
 
   useFPVCamera({
     characterRef,
@@ -37,6 +42,7 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
   useFollowCamera({
     characterRef,
     controlsRef,
+    openingLead,
     enabled: cameraMode === CameraMode.Follow && isControlEnabled,
     freezeLook,
   });
@@ -47,6 +53,17 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
     const charPos = characterRef.current.position;
     const pos = charPos.clone().add(CAMERA_POSITION);
     const lookAt = charPos.clone().add(CAMERA_LOOKAT);
+    // 只在进场取景一次，之后由原有 CameraControls 处理移动、转向和缩放。
+    if (earlyStop && INTRO_CAM && cameraMode === CameraMode.Follow) {
+      const view = openingView((camera as THREE.PerspectiveCamera).aspect);
+      pos.set(charPos.x + view.x, charPos.y + view.y, charPos.z + view.z);
+      openingLead.current.x = view.leadX;
+      openingLead.current.z = view.leadZ;
+      lookAt.x += view.leadX;
+      lookAt.z += view.leadZ;
+    } else {
+      openingLead.current.x = openingLead.current.z = 0;
+    }
 
     const originalThreshold = controlsRef.current.restThreshold;
     controlsRef.current.restThreshold = earlyStop ? 0.05 : originalThreshold;
@@ -60,7 +77,7 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
         controlsRef.current.restThreshold = originalThreshold;
       }
     });
-  }, [characterRef]);
+  }, [characterRef, camera, cameraMode]);
 
   // initial sequence, reset camera to back
   useEffect(() => {
@@ -83,10 +100,12 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
     }
   }, [isGameLoaded, isControlEnabled, resetCamera, setControlEnabled]);
 
+  const previousMode = useRef(cameraMode);
   useEffect(() => {
-    if (isControlEnabled && cameraMode !== CameraMode.FPV) {
+    if (isControlEnabled && previousMode.current !== cameraMode && cameraMode !== CameraMode.FPV) {
       resetCamera(false);
     }
+    previousMode.current = cameraMode;
   }, [cameraMode, isControlEnabled, resetCamera]);
 
   /**
@@ -100,7 +119,6 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
    * 读的是真实相机（`useThree().camera`），不是 `controlsRef` 的自报值 ——
    * 自报值在 `enabled=false` 时依然会变，证明不了什么。
    */
-  const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
 
   useEffect(() => {

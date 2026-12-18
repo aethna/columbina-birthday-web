@@ -1,7 +1,7 @@
 /**
  * NpcCrowd.tsx —— 会场里的「原神角色群像」（用户 m00002）。
  *
- * 需求原话：「D:\DSH工作区\哥伦比娅生日会3D\公用区\模型，全部下载完毕。
+ * 需求原话：「E:\DSHWORK\哥伦比娅生日会3D\公用区\模型，全部下载完毕。
  *   把所有模型（除了哥伦比娅）放进地图，静态站立姿势即可。
  *   位置随机分散，但是别太远。」
  *
@@ -45,6 +45,9 @@
  *
  * ── URL 开关（项目的规矩：所有要 A/B 的量都得上 URL） ────────────────────
  *   ?npc=0            整个群像不加载
+ *   ?npcperf=0        关闭本轮剔除、调度、复用、缩图、预热及共享骨骼缓冲；保留安全回收
+ *   ?npcviewbounds=0 / npcactivity=0 / npcskinbuffers=0  分别回退绘制、离屏更新、共享缓冲
+ *   ?npctexwarm=0 / npctexshare=0 / npcmodelshare=0 / npctexlimit=0  分别回退对应资源策略
  *   ?npcmotion=<url>  换站立参考动作（缺省哥伦比娅的 `05_standard_loop.vmd`）
  *   ?npcarmk=<n>      站姿平均采样的相位数（2..24，缺省 8）
  *   ?npcidle=0        关掉待机微动（`0` 时与烘焙姿势**逐位相同**，做对照）
@@ -77,36 +80,59 @@
  *   **两套不同烘焙**的群像 —— 委托阶段是「站姿 + 撒满地图」，宴会阶段是
  *   「坐姿 + 围长桌」。如果只能靠 URL 切，那就得整页重载两次，玩家会看到
  *   白屏 + 进度条（用户体验很差），而且状态全丢。
- *   有了 prop，`GameLayer` 就能用 `<NpcCrowd key="npc-stand" pose="stand"
- *   layout="ring"/>` 和 `<NpcCrowd key="npc-sit" pose="sit" layout="table"/>`
- *   分别挂两次（`key` 不同 ⇒ React 会卸载旧的、挂新的，各自重新烘焙）。
+ *   `GameLayer` 维持一个 `VenueNpcCrowd`，仅切换其内部的站姿 / 坐姿实例，
+ *   按阶段重新烘焙；模型、贴图及管线可跨阶段共享，离场统一释放。
  *
  *   ⚠️ 覆盖是**加载期一次性**的：改了 prop 必须换 `key` 才会重新烘焙。
  *      原地改 prop 不会让已烘好的姿势变 —— 这是刻意的（重新烘焙要几秒，
  *      而且坐姿那条路绝不能再走「腿链抹回绑定姿势」，见 `:657`）。
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+// @ts-expect-error 当前项目未向应用暴露 three/webgpu 类型声明。
 import * as THREE from 'three/webgpu';
-import { ThreeMmdLoader } from '@yohawing/three-mmd-loader';
+import { disposeMmdModel, ThreeMmdLoader } from '@yohawing/three-mmd-loader';
 import { createMmdTslPipeline } from '@yohawing/three-mmd-loader/webgpu';
+import { basisLoader } from '@core/hooks/useKTX2Texture';
+import { createNpcTextureLoader } from './NpcTextureAssets';
+import npcTexturesByPath from './npcTextures.json';
 import { QNUM, QSTR } from '../../core/utils/query';
 import { uTime } from '../../core/shaders/uniforms';
 import { SUN_REF } from '../DirectionalLight';
-import { worldHeightCPU } from '../../core/worldRegions';
+import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 import { hash01, treeColliders } from '../../core/venueRing';
+import { attachMmdViewBounds, buildMmdBoneBounds } from '../columbina/MmdViewBounds';
+import { attachMmdSkeletonBuffers } from './MmdSkeletonBuffers';
+import { captureRestPose, nextNpcIndex, NpcHolder, prepareNpcTextures, restoreRestPose,
+    updateNpcActivity, waitForNpcFrame, type NpcModel } from './NpcStream';
+import { qualityProfile } from '../../core/quality';
+import { useGameStore } from '../../core/store/gameStore';
+import { useGameStore2 } from '../../core/game/questStore';
+import { navState } from '../../core/game/autowalk';
+import { interactState } from '../../core/game/interact';
+import { QUESTS } from '../../core/game/copy';
+import { questArrowState } from '../../ui/guideState';
 /* 座次几何的**唯一真值**在 `Banquet.tsx`（`seatSpots()`）—— 桌子改 `?bh=` /
  * `?bseg=` 时座位会跟着走，两边不会对不上。 */
 import { BANQUET_ON, seatSpots } from '../venue/Banquet';
 /* ★ task-4：NPC 撒到整张地图之后必须避开「道具肚子」和「委托点位」——
  * 前者靠 `keepOutFactor`（与草地/角色碰撞同一份真值），后者靠 `layout.POINT_SPOTS`。 */
-import { CRATER_XZ, POINT_SPOTS, pointXZ } from '../../core/game/layout';
+import { CRATER_XZ, NPC_STAND_XZ, POINT_SPOTS, pointXZ } from '../../core/game/layout';
 import { keepOutFactor } from '../../core/world/keepOut';
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 1. URL 开关
  * ════════════════════════════════════════════════════════════════════════════ */
 export const NPC_ON = QNUM('npc', 1)! > 0;
+const NPC_PERF = QNUM('npcperf', 1) > 0;
+const NPC_VIEW_BOUNDS = NPC_PERF && QNUM('npcviewbounds', 1) > 0;
+const NPC_ACTIVITY = NPC_PERF && QNUM('npcactivity', 1) > 0;
+const NPC_SHARED_SKINNING = NPC_PERF && QNUM('npcskinbuffers', 1) > 0;
+const NPC_WARM_TEXTURES = NPC_PERF && QNUM('npctexwarm', 1) > 0;
+const NPC_SHARE_TEXTURES = NPC_PERF && QNUM('npctexshare', 1) > 0;
+const NPC_SHARE_MODELS = NPC_SHARE_TEXTURES && QNUM('npcmodelshare', 1) > 0;
+const NPC_LIMIT_TEXTURES = NPC_PERF && QNUM('npctexlimit', 1) > 0;
+const NPC_KTX = NPC_LIMIT_TEXTURES && QNUM('ktx', 1) > 0 && QNUM('npcktx', 1) > 0;
 /** 基准姿势：`stand`（缺省，老的站立线）/ `sit`（围长桌坐下）。
  *
  *  坐姿素材来自 `公用区\素材\坐姿\`（调研见 `调研报告_坐姿素材.md`）。
@@ -397,14 +423,17 @@ function scatterSpots(n: number, o: ScatterOpts): NpcSpot[] {
         return out;
     }
 
+    // 只锁定默认委托布局；显式调试种子、半径或间距仍可走原黄金角散布。
+    const fixedStand = o.seed === 7 && o.r0 === 70 && o.r1 === 250 && o.gap === 4
+        && NPC_NEAR_R0 === 14 && NPC_NEAR_R1 === 58 && MOON_CLEAR === 62;
     for (let i = 0; i < n; i++) {
-        let spot: [number, number] | null = null;
+        let spot: [number, number] | undefined = fixedStand ? NPC_STAND_XZ[ROSTER[i]?.id] : undefined;
         /* ★ 第五十七轮补丁 2：名单内的人守会场带，其余散到外圈带。
          *   两带半径不重叠（58 < 100）⇒ 跨带的间距无需再检查。 */
         const near = i < ROSTER.length && NPC_NEAR_IDS.indexOf(ROSTER[i].id) >= 0;
         const br0 = near ? NPC_NEAR_R0 : o.r0;
         const br1 = near ? NPC_NEAR_R1 : o.r1;
-        for (let k = 0; k < 400; k++) {
+        for (let k = 0; !spot && k < 400; k++) {
             const u = hash01(i, k, o.seed);
             const v = hash01(i, k, o.seed + 1);
             const a = i * GOLDEN + (u - 0.5) * 0.9;
@@ -551,7 +580,10 @@ export const NPC_ROSTER: ReadonlyArray<{ id: string; name: string }> = ROSTER;
  * 派蒙的偏移取「空的位置 + 右后方 0.62 m」：两人同框、不重叠，从正面看是一个组合。
  */
 export function npcStandSpots(): NpcSpot[] {
-    const base = ROSTER.map((d) => npcRingSpot(d.id));
+    const base = scatterSpots(ROSTER.length, {
+        layout: 'ring', sit: false,
+        r0: NPC_R0, r1: NPC_R1, gap: NPC_GAP, seed: NPC_SEED, yaw: NPC_YAW,
+    });
     const aetherIdx = ROSTER.findIndex((d) => d.id === 'aether');
     const a = aetherIdx >= 0 ? base[aetherIdx] : null;
     return base.map((s, i) => {
@@ -647,6 +679,7 @@ interface IdleBone { b: THREE.Bone; q: THREE.Quaternion; p: THREE.Vector3; terms
 /** 一个角色的微动装置。`torso` 是子树刷新起点（`上半身`）——
  *  只推它以下的 `matrixWorld`，腿那一支连算都不用算。 */
 interface IdleRig {
+    holder: NpcHolder;
     torso: THREE.Bone;
     bones: IdleBone[];
     skel: THREE.Skeleton | undefined;
@@ -726,6 +759,7 @@ const DR_DBG: Record<string, unknown> = {};
 
 /** 一条要垂落的配件骨链（目前只有爱诺的 `Bone_Tail01..06_L`）。 */
 interface TailRig {
+    holder: NpcHolder;
     bones: THREE.Bone[];
     skel?: THREE.Skeleton;
 }
@@ -755,9 +789,9 @@ function droopChain(
 ): number {
     if (chain.length < 2) return 0;
     DR_DBG.head = new THREE.Vector3().setFromMatrixPosition(chain[0].matrixWorld)
-        .toArray().map((v) => +v.toFixed(3));
+        .toArray().map((v: number) => +v.toFixed(3));
     DR_DBG.tip0 = new THREE.Vector3().setFromMatrixPosition(chain[chain.length - 1].matrixWorld)
-        .toArray().map((v) => +v.toFixed(3));
+        .toArray().map((v: number) => +v.toFixed(3));
 
     DR_A.setFromMatrixPosition(chain[0].matrixWorld);
     DR_T.setFromMatrixPosition(chain[chain.length - 1].matrixWorld);
@@ -772,9 +806,9 @@ function droopChain(
     const total = DR_A.angleTo(DR_T);
     if (total < 0.02) return 0;
     DR_AXIS.crossVectors(DR_A, DR_T).normalize();    // 旋转轴（世界）
-    DR_DBG.a = DR_A.toArray().map((v) => +v.toFixed(3));
-    DR_DBG.t = DR_T.toArray().map((v) => +v.toFixed(3));
-    DR_DBG.axis = DR_AXIS.toArray().map((v) => +v.toFixed(3));
+    DR_DBG.a = DR_A.toArray().map((v: number) => +v.toFixed(3));
+    DR_DBG.t = DR_T.toArray().map((v: number) => +v.toFixed(3));
+    DR_DBG.axis = DR_AXIS.toArray().map((v: number) => +v.toFixed(3));
     DR_DBG.total = +(total * 180 / Math.PI).toFixed(1);
     DR_DBG.n = chain.length;
 
@@ -793,7 +827,7 @@ function droopChain(
     }
     skel?.update();
     const tipP = new THREE.Vector3().setFromMatrixPosition(chain[chain.length - 1].matrixWorld);
-    DR_DBG.tip = tipP.toArray().map((v) => +v.toFixed(3));
+    DR_DBG.tip = tipP.toArray().map((v: number) => +v.toFixed(3));
     DR_DBG.angles = chain.map((_, i) => +(weights[Math.min(i, weights.length - 1)] * total * 180 / Math.PI).toFixed(1));
     return chain.length;
 }
@@ -801,15 +835,51 @@ function droopChain(
 /* ════════════════════════════════════════════════════════════════════════════
  * 5. 组件
  * ════════════════════════════════════════════════════════════════════════════ */
+type ResidentNpc = {
+    model: NpcModel;
+    rawHeight: number;
+    groundOffset: number;
+    rest: ReturnType<typeof captureRestPose>;
+    addFix: number;
+    alphaFix: number;
+    disposeHooks: (() => void)[];
+};
+type NpcTexturePool = {
+    textures: Set<THREE.Texture>;
+    prepared: WeakSet<THREE.Texture>;
+    released: WeakSet<THREE.Texture>;
+    closed: boolean;
+};
+type NpcTextureSession = NpcTexturePool & {
+    loader: ThreeMmdLoader | null;
+    models: Map<string, ResidentNpc>;
+    pipeline: Awaited<ReturnType<typeof createMmdTslPipeline>> | null;
+    light: THREE.DirectionalLight | null;
+    mounted: boolean;
+};
+
+function newStats() {
+    return {
+        reused: 0, batches: 0, bytes: 0, resized: 0, failures: 0, firstMs: -1,
+        order: [] as string[],
+        timings: [] as { id: string; loadMs: number; waitMs: number; warmMs: number; bakeMs: number; atMs: number }[],
+    };
+}
+
 interface LiveNpc {
     pipeline: any;
     loader: ThreeMmdLoader | null;
+    models: NpcModel[];
+    holders: NpcHolder[];
+    stats: ReturnType<typeof newStats>;
+    dirty: boolean;
     clip: any;
     loop: number;
     ready: boolean;
     /** 逐个模型的落地结果，给探针与报告用 */
     placed: { id: string; name: string; x: number; z: number; h: number; mats: number; bones: number }[];
     errors: string[];
+    disposeMeshHooks: (() => void)[];
     /** 材质修正计数（探针读，用来证明修正真的跑到了每个模型上） */
     addFix: number;
     alphaFix: number;
@@ -818,7 +888,86 @@ interface LiveNpc {
     /** 配件骨链（爱诺后腰那条尾巴）：加载期只登记，`useFrame` 里逐帧投影下垂 */
     tail: TailRig[];
     /** 派蒙的悬浮装置：`baseY` 已含悬浮量，`useFrame` 只在其上叠一个小正弦 */
-    hover: { holder: THREE.Group; baseY: number; amp: number }[];
+    hover: { holder: NpcHolder; baseY: number; amp: number }[];
+}
+
+function priorityNpc(includeNext = false) {
+    const state = useGameStore2.getState();
+    if (state.dialog?.npc) return state.dialog.npc;
+    if (interactState.id?.startsWith('npc:')) return interactState.id.slice(4);
+    const nav = navState.target?.interactId;
+    if (nav?.startsWith('npc:')) return nav.slice(4);
+    if (state.phase !== 'quest') return null;
+    const q = questArrowState.questId ? QUESTS.find(item => item.id === questArrowState.questId)
+        : includeNext ? QUESTS.find(item => !state.delivered.includes(item.id)) : null;
+    return q?.targetNpc ?? q?.npc ?? null;
+}
+
+function safelyRelease(dispose: () => void) {
+    try { dispose(); } catch (error) { console.warn('[npc] 单项释放失败，继续清理其余资源', error); }
+}
+
+function newTexturePool(): NpcTexturePool {
+    return { textures: new Set(), prepared: new WeakSet(), released: new WeakSet(), closed: false };
+}
+
+function releaseTexture(session: NpcTexturePool, texture: THREE.Texture) {
+    if (session.released.has(texture)) return;
+    session.released.add(texture);
+    safelyRelease(() => texture.dispose());
+}
+
+function closeTextures(pool: NpcTexturePool) {
+    pool.closed = true;
+    for (const texture of pool.textures) releaseTexture(pool, texture);
+    pool.textures.clear();
+}
+
+function npcTextures(mesh: THREE.SkinnedMesh) {
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const textures = new Set<THREE.Texture>();
+    for (const material of materials) {
+        const data = material.userData;
+        for (const texture of [material.map, material.gradientMap, data.mmdSphereMap?.texture ?? data.mmdSphereTexture]) {
+            if (texture?.isTexture && !texture.userData.mmdFallbackToonGradient) textures.add(texture);
+        }
+    }
+    return textures;
+}
+
+export function VenueNpcCrowd({ sit, spots }: { sit: boolean; spots: NpcSpot[] }) {
+    const scene = useThree(s => s.scene);
+    const gl = useThree(s => s.gl);
+    const session = useMemo<NpcTextureSession | null>(() => NPC_ON && NPC_SHARE_TEXTURES ? {
+        ...newTexturePool(), loader: null,
+        models: new Map(), pipeline: null, light: null, mounted: false,
+    } : null, [scene, gl]);
+    useEffect(() => {
+        if (!session) return;
+        session.mounted = true;
+        return () => {
+            session.mounted = false;
+            // Run after both the scene and its current crowd have finished effect cleanup.
+            queueMicrotask(() => {
+                if (session.mounted || session.closed) return;
+                session.closed = true;
+                for (const actor of session.models.values()) {
+                    for (const dispose of actor.disposeHooks) safelyRelease(dispose);
+                    safelyRelease(() => session.pipeline?.detach(actor.model));
+                }
+                safelyRelease(() => session.pipeline?.dispose());
+                session.pipeline = null;
+                session.light = null;
+                for (const actor of session.models.values()) safelyRelease(() => disposeMmdModel(actor.model, { textures: 'none' }));
+                session.models.clear();
+                closeTextures(session);
+                session.loader = null;
+            });
+        };
+    }, [session]);
+    return <NpcCrowd key={sit ? 'npc-sit' : 'npc-stand'} visible
+        pose={sit ? 'sit' : 'stand'} layout={sit ? 'table' : 'ring'}
+        spots={spots} textureSession={session} />;
 }
 
 export function NpcCrowd({
@@ -827,6 +976,7 @@ export function NpcCrowd({
     layout,
     n,
     spots,
+    textureSession,
 }: {
     visible?: boolean;
     /** 覆盖 `?npcpose=`（`stand` / `sit`）。**加载期一次性**，改了要换 `key` 才生效。 */
@@ -843,6 +993,7 @@ export function NpcCrowd({
      * 散点算法（老 URL 演示线 `?npc=1` 仍然可用）。见 `ScatterOpts.fixed`。
      */
     spots?: NpcSpot[];
+    textureSession?: NpcTextureSession | null;
 }) {
     /* ── 逐实例常量：prop 优先，URL 兜底 ─────────────────────────────
      * 见文件头「★ prop 覆盖」。这四个 + `scatterOpts` 是 `pose`/`layout`/`n`
@@ -874,14 +1025,20 @@ export function NpcCrowd({
     const gl = useThree((s) => s.gl);
     const scene = useThree((s) => s.scene);
     const live = useRef<LiveNpc>({
-        pipeline: null, loader: null, clip: null, loop: 0,
-        ready: false, placed: [], errors: [], addFix: 0, alphaFix: 0, idle: [], tail: [], hover: [],
+        pipeline: null, loader: null, models: [], holders: [], clip: null, loop: 0,
+        dirty: false, stats: newStats(),
+        ready: false, placed: [], errors: [], disposeMeshHooks: [], addFix: 0, alphaFix: 0, idle: [], tail: [], hover: [],
     });
 
     useEffect(() => {
         if (!NPC_ON) return;
         let cancelled = false;
+        const textureUpload = new AbortController();
         const L = live.current;
+        const started = performance.now();
+        const pool = textureSession ?? newTexturePool();
+        const signal = textureUpload.signal;
+        const resident = NPC_SHARE_MODELS ? textureSession : null;
 
         (async () => {
             /* ── 5.1 等太阳 ────────────────────────────────────────────────
@@ -904,7 +1061,8 @@ export function NpcCrowd({
                 return;
             }
 
-            const mmdLight = new THREE.DirectionalLight(sun.color.clone(), 1.0);
+            const mmdLight = resident?.light ?? new THREE.DirectionalLight(sun.color.clone(), 1.0);
+            mmdLight.color.copy(sun.color);
             mmdLight.position.copy(sun.position);
             mmdLight.target.position.copy(sun.target.position);
             mmdLight.updateMatrixWorld(true);
@@ -913,9 +1071,9 @@ export function NpcCrowd({
             /* ── 5.2 共享管线 ─────────────────────────────────────────────
              * `createMmdTslPipeline` 会 `await renderer.init()` 并校验真 WebGPU
              * 后端，回退 WebGL 会抛 `MMD_TSL_PIPELINE_NATIVE_WEBGPU_REQUIRED`。 */
-            let pipeline: any;
+            let pipeline: any = resident?.pipeline;
             try {
-                pipeline = await createMmdTslPipeline(gl as any, {
+                pipeline ??= await createMmdTslPipeline(gl as any, {
                     light: mmdLight,
                     selfShadowEnabled: false,
                     appendOutlineGroups: NPC_OUTLINE,
@@ -925,7 +1083,11 @@ export function NpcCrowd({
                 console.error('[npc] 建管线失败', e);
                 return;
             }
-            if (cancelled) { pipeline.dispose?.(); return; }
+            if (cancelled) { safelyRelease(() => pipeline.dispose()); return; }
+            if (resident) {
+                resident.pipeline = pipeline;
+                resident.light = mmdLight;
+            }
             L.pipeline = pipeline;
 
             /* ── 5.3 参考动作（只加载一次，15 个模型共用） ─────────────────
@@ -934,17 +1096,29 @@ export function NpcCrowd({
              * 的完整姿势；把相位平均掉、再把腿换回绑定姿势，就得到静止站姿。
              * 绑定时用「符号对齐的平均四元数」而不是「取某一帧」：单帧的迈步姿势
              * 是走路中段，两条腿一前一后，站着会像定格。 */
-            const loader = new ThreeMmdLoader();
+            // 此处管线已初始化 renderer，才能查询设备支持的压缩格式。
+            const webgpu = gl as unknown as THREE.WebGPURenderer;
+            const loader = textureSession?.loader ?? new ThreeMmdLoader({
+                textureLoader: NPC_KTX && qualityProfile.tier !== 'high' ? createNpcTextureLoader({
+                    renderer: webgpu, maxSize: qualityProfile.npcTextureMax, assets: npcTexturesByPath,
+                    basis: () => basisLoader(gl), image: new THREE.TextureLoader(),
+                }) : undefined,
+            });
+            if (textureSession) textureSession.loader = loader;
             L.loader = loader;
             let clip: any = null;
             let loop = 1.5;
             try {
-                const motion: any = await loader.loadAnimation(motionUrl);
+                const response = await fetch(motionUrl, { signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const motion: any = await loader.loadAnimation(new Uint8Array(await response.arrayBuffer()));
+                if (cancelled) return;
                 clip = motion?.animation ?? motion;
                 // `maxFrame` 是加载器给的末帧号（30 fps 制）
                 const maxFrame = clip?.metadata?.maxFrame;
                 loop = (typeof maxFrame === 'number' && maxFrame > 0 ? (maxFrame + 1) / 30 : 1.5);
             } catch (e) {
+                if (cancelled) return;
                 L.errors.push(`loadAnimation(${motionUrl}) 失败：${String(e)}`);
                 console.error('[npc] 参考动作加载失败', e);
                 return;
@@ -961,25 +1135,80 @@ export function NpcCrowd({
             if (!host) return;
 
             /* ── 5.5 逐个加载 + 烘焙站姿 ─────────────────────────────────── */
-            for (let i = 0; i < defs.length; i++) {
+            const pending = new Set(defs.map((_, index) => index));
+            const rosterIndex = new Map(defs.map((def, index) => [def.id, index]));
+            while (pending.size) {
+                // 把新一位的解码和上一位的首绘拆开；玩家随时可动，不等整批就绪。
+                const step = performance.now();
+                if (NPC_PERF && (pending.size < defs.length || document.hidden)) await waitForNpcFrame(signal, document, window);
                 if (cancelled) return;
+                const begin = performance.now();
+                let uploadWait = 0;
+                const player = useGameStore.getState().characterRef?.current?.position;
+                // 排队按玩家身边的副本算距离，不改模型、地图和互动共用的基本域坐标。
+                const nearby = NPC_PERF && player
+                    ? spots.map(s => nearestRegionCenter(player.x, player.z, s.x, s.z)) : spots;
+                const i = NPC_PERF ? nextNpcIndex(pending, defs, nearby,
+                    player, priorityNpc(L.placed.length > 0), resident?.models)
+                    : defs.length - pending.size;
+                pending.delete(i);
                 const def = defs[i];
                 const spot = spots[i];
                 const url = urlOf(def.id);
+                const cached = resident?.models.get(def.id);
+                const disposeHooks = cached?.disposeHooks ?? [];
+                const addFixBefore = L.addFix, alphaFixBefore = L.alphaFix;
+                const idleCount = L.idle.length, hoverCount = L.hover.length, tailCount = L.tail.length;
+                let acquired: NpcModel | undefined;
+                let actor = cached;
                 try {
-                    const model: any = await loader.loadModel(url, pipeline.createModelLoadOptions());
-                    if (cancelled) return;
+                    const model = cached?.model ?? await loader.loadModel(url, {
+                        ...pipeline.createModelLoadOptions(), signal,
+                    });
+                    acquired = model;
+                    const loaded = performance.now();
+                    if (!cached) {
+                        const textures = npcTextures(model.mesh);
+                        for (const texture of textures) {
+                            if (pool.closed) releaseTexture(pool, texture);
+                            else pool.textures.add(texture);
+                        }
+                        signal.throwIfAborted();
+                        if (NPC_WARM_TEXTURES || NPC_LIMIT_TEXTURES) {
+                            const stats = await prepareNpcTextures(webgpu, textures, pool.prepared, signal, {
+                                warm: NPC_WARM_TEXTURES,
+                                async yieldFrame() {
+                                    const t = performance.now();
+                                    await waitForNpcFrame(signal, document, window);
+                                    uploadWait += performance.now() - t;
+                                },
+                                budgetBytes: qualityProfile.uploadBudgetMiB * 1024 * 1024,
+                                maxSize: NPC_LIMIT_TEXTURES ? qualityProfile.npcTextureMax : Infinity,
+                            });
+                            signal.throwIfAborted();
+                            L.stats.batches += stats.batches;
+                            L.stats.bytes += stats.bytes;
+                            L.stats.resized += stats.resized;
+                            L.stats.failures += stats.failures;
+                        }
+                    } else {
+                        restoreRestPose(model, cached.rest);
+                        L.addFix += cached.addFix;
+                        L.alphaFix += cached.alphaFix;
+                    }
 
+                    const bake = performance.now();
                     /* ① 固定比例缩放 + 贴地（见文件头铁律 ①②） */
                     model.root.updateMatrixWorld(true);
-                    const box = new THREE.Box3().setFromObject(model.root);
-                    const rawH = Math.max(0.001, box.max.y - box.min.y);
+                    const box = cached ? null : new THREE.Box3().setFromObject(model.root);
+                    const rawH = box ? Math.max(0.001, box.max.y - box.min.y) : cached!.rawHeight;
                     const s = NPC_SCALE;
+                    const groundOffset = box ? -box.min.y * s : cached!.groundOffset;
                     model.root.scale.setScalar(s);
-                    model.root.position.y = -box.min.y * s;
+                    model.root.position.y = groundOffset;
 
                     /* ② 独立容器：站位只设一次，不动 model.root 的 x/z */
-                    const holder = new THREE.Group();
+                    const holder = new NpcHolder(def.id, rawH * s);
                     const y = worldHeightCPU(spot.x, spot.z);
                     /* ②′ 派蒙悬浮（用户 m00001「飘到肩膀高度」）。
                      *   她的模型实测只有 rawH×NPC_SCALE ≈ 0.814 m 高，所以「身体中心
@@ -1022,10 +1251,10 @@ export function NpcCrowd({
                                 ? Math.max(0, PAIMON_HOVER_CENTER - (rawH * s) / 2 + PAIMON_SIT_SINK)
                                 : Math.max(0, PAIMON_HOVER_CENTER - (rawH * s) / 2);
                     }
+                    holder.userData.spot = spot;
                     holder.position.set(spot.x, y + hoverY, spot.z);
                     holder.rotation.y = spot.yaw;
                     holder.add(model.root);
-                    host.add(holder);
                     if (hoverY > 0 && PAIMON_BOB > 0) {
                         L.hover.push({ holder, baseY: y + hoverY, amp: PAIMON_BOB });
                         console.log(`[npc]   ${def.id} 悬浮：离地 ${hoverY.toFixed(3)} m`
@@ -1033,121 +1262,136 @@ export function NpcCrowd({
                             + `身高 ${(rawH * s).toFixed(3)} m；浮动 ±${PAIMON_BOB.toFixed(3)} m）`);
                     }
 
-                    /* ③ 挂到共享管线（会 dispose 原材质 + 建白色影子代理） */
-                    pipeline.attach(model, { light: mmdLight });
+                    if (!cached) {
+                        /* ③ 挂到共享管线（会 dispose 原材质 + 建白色影子代理） */
+                        const boneBounds = NPC_VIEW_BOUNDS ? buildMmdBoneBounds(model.mesh) : null;
+                        pipeline.attach(model, { light: mmdLight });
 
-                    /* ④ 摘掉白色影子代理（见文件头铁律 ③） */
-                    if (QSTR('mmdproxy') !== '1') {
-                        for (const c of [...(model.mesh?.children ?? [])]) {
-                            if ((c as any)?.userData?.mmdTslShadowCaster) model.mesh.remove(c);
+                        /* ④ 摘掉白色影子代理（见文件头铁律 ③） */
+                        if (QSTR('mmdproxy') !== '1') {
+                            for (const c of [...(model.mesh?.children ?? [])]) {
+                                if ((c as any)?.userData?.mmdTslShadowCaster) model.mesh.remove(c);
+                            }
                         }
-                    }
 
-                    /* ④′ 材质后处理 —— 与 `MmdCharacter.tsx:2031-2097` 同一套修正。
-                     *
-                     * 为什么必须在 `attach` **之后**：`replaceMmdModelMaterialsWithTsl`
-                     * 会为每个源材质 `new` 一个 TSL 节点材质并整体替换 `mesh.material`
-                     * （原材质连同上面的属性一起被 dispose）。所以改早了等于没改。
-                     *
-                     * 为什么 NPC 之前头发是错的：这两个修正原本只写在哥伦比娅那条线里，
-                     * `NpcCrowd` 一个都没抄 —— 15 个原神模型里凡是有「髮+」加算层的
-                     * （芙宁娜/菈乌玛/林尼/琳妮特/奈芙尔/桑多涅/爱诺/菲林斯/菲米尼/荧
-                     * 共 10 个），那一层就被加载器按**不透明**画，把底下的真发整片盖住。
-                     * 桑多涅最明显（`tex\sp.png` 实测 meanRGB=(180,167,169)、meanA=16.1
-                     * ⇒ 近乎全透明，全部内容来自 `spa\hair_s.bmp` 的加算）。 */
-                    const mm: any = (model.mesh as any).material;
-                    const ms: any[] = Array.isArray(mm) ? mm : [mm];
+                        /* ④′ 材质后处理 —— 与 `MmdCharacter.tsx:2031-2097` 同一套修正。
+                         *
+                         * 为什么必须在 `attach` **之后**：`replaceMmdModelMaterialsWithTsl`
+                         * 会为每个源材质 `new` 一个 TSL 节点材质并整体替换 `mesh.material`
+                         * （原材质连同上面的属性一起被 dispose）。所以改早了等于没改。
+                         *
+                         * 为什么 NPC 之前头发是错的：这两个修正原本只写在哥伦比娅那条线里，
+                         * `NpcCrowd` 一个都没抄 —— 15 个原神模型里凡是有「髮+」加算层的
+                         * （芙宁娜/菈乌玛/林尼/琳妮特/奈芙尔/桑多涅/爱诺/菲林斯/菲米尼/荧
+                         * 共 10 个），那一层就被加载器按**不透明**画，把底下的真发整片盖住。
+                         * 桑多涅最明显（`tex\sp.png` 实测 meanRGB=(180,167,169)、meanA=16.1
+                         * ⇒ 近乎全透明，全部内容来自 `spa\hair_s.bmp` 的加算）。 */
+                        const mm: any = (model.mesh as any).material;
+                        const ms: any[] = Array.isArray(mm) ? mm : [mm];
 
-                    /* ④′⓪ 主贴图均值（32×32 缩略）——下面 ④′① ④′② 共用。
-                     * ⚠️ 必须放在两步**之前**：④′① 现在要靠它判断「这一层到底是
-                     *    加算层（主贴图几乎全透明）还是真材质（主贴图不透明）」。 */
-                    const cv = document.createElement('canvas');
-                    cv.width = cv.height = 32;
-                    const c2 = cv.getContext('2d', { willReadFrequently: true });
-                    const alphaCache: Record<string, number | null> = {};
-                    const alphaOf = (t: any): number | null => {
-                        const img = t?.image;
-                        if (!img || !c2 || !img.width) return null;
-                        const k = String(t.uuid ?? '');
-                        if (k && k in alphaCache) return alphaCache[k];
-                        let v: number | null = null;
-                        try {
-                            c2.clearRect(0, 0, 32, 32);
-                            c2.drawImage(img, 0, 0, 32, 32);
-                            const d = c2.getImageData(0, 0, 32, 32).data;
-                            let s = 0;
-                            for (let i = 3; i < d.length; i += 4) s += d[i];
-                            v = s / (d.length / 4);
-                        } catch { v = null; }
-                        if (k) alphaCache[k] = v;
-                        return v;
-                    };
+                        /* ④′⓪ 主贴图均值（32×32 缩略）——下面 ④′① ④′② 共用。
+                         * ⚠️ 必须放在两步**之前**：④′① 现在要靠它判断「这一层到底是
+                         *    加算层（主贴图几乎全透明）还是真材质（主贴图不透明）」。 */
+                        const cv = document.createElement('canvas');
+                        cv.width = cv.height = 32;
+                        const c2 = cv.getContext('2d', { willReadFrequently: true });
+                        const alphaCache: Record<string, number | null> = {};
+                        const alphaOf = (t: any): number | null => {
+                            // 压缩块不能 drawImage；这里用生成时逐像素核过的不透明度。
+                            if (t?.userData?.npcMeanAlpha !== undefined) return t.userData.npcMeanAlpha;
+                            const img = t?.image;
+                            if (!img || !c2 || !img.width) return null;
+                            const k = String(t.uuid ?? '');
+                            if (k && k in alphaCache) return alphaCache[k];
+                            let v: number | null = null;
+                            try {
+                                c2.clearRect(0, 0, 32, 32);
+                                c2.drawImage(img, 0, 0, 32, 32);
+                                const d = c2.getImageData(0, 0, 32, 32).data;
+                                let s = 0;
+                                for (let i = 3; i < d.length; i += 4) s += d[i];
+                                v = s / (d.length / 4);
+                            } catch { v = null; }
+                            if (k) alphaCache[k] = v;
+                            return v;
+                        };
 
-                    /* ④′① 球面「加算」层必须真的加算 —— **但只对「加算层」生效**。
-                     *
-                     * ★★ 2026-10-20 修（用户 m00001「派蒙整个人黑白」/ Lead m00545）：
-                     *   这一步原来只看 `sphereMode === 'add'`，于是把派蒙的**主材质**
-                     *   （衣服 / 头发 / 披风，全部 `ADD + Texture\mc3.png`）整片改成了
-                     *   `AdditiveBlending`。她的主贴图是 JPEG（无 alpha，meanA=255）而且
-                     *   本身很亮（头发 meanRGB=(216,218,213)、衣服 (188,171,170)），
-                     *   加算完直接爆成纯白 + 泛光 ⇒ 看上去就是「黑白剪影」。
-                     *   实测二分：`?npcadd=0` 一开她立刻恢复彩色（见
-                     *   `_logs/asset/v_paimon_ab.jpg` 左右对照），所以根因在这一步，
-                     *   不是贴图 404、不是球面贴图乘黑、也不是 TSL 丢 `map`。
-                     *
-                     * 判据（`_logs/asset/addlayer_scan.py` 扫了全 15 个模型 23 条球面材质）：
-                     *   真·加算层的主贴图是**近乎全透明**的 `sp.png` / `spa_h.png`
-                     *   （meanA 0.1 ~ 16.2）；而被误伤的「主材质」meanA 全是 255。
-                     *   所以按主贴图的 mean alpha 分流，两边都稳（判别裕度 >200）。
-                     *   顺带被这一步修正的还有：芙宁娜「神之眼」、菲林斯「灯2」、
-                     *   奈芙尔「头饰」、桑多涅「目」「饰」—— 它们的主贴图也是 255。 */
-                    if (NPC_ADD) {
-                        let nAdd = 0;
-                        ms.forEach((m, mi) => {
-                            const meta = m?.userData?.mmdMaterial;
-                            if (meta?.sphereMode !== 'add') return;
-                            // 只动「加载器当成不透明」的那份：`transparencyMode==='alphaBlend'`
-                            // 的本来就按透明画，改成加算会把它变成一层发光。
-                            if (meta.transparencyMode && meta.transparencyMode !== 'opaque') return;
-                            const t = m?.map ?? m?.userData?.mmdTslTextureReferences?.diffuseMap;
-                            const a = alphaOf(t);
-                            if (a !== null && a >= 200) {
-                                if (DEBUG) {
-                                    console.log(`[npc]   ${def.id} 跳过加算 #${mi}「${meta.name || '?'}」`
-                                        + `：主贴图 meanA=${a.toFixed(1)}（是不透明真材质，加算会爆白）`);
+                        /* ④′① 球面「加算」层必须真的加算 —— **但只对「加算层」生效**。
+                         *
+                         * ★★ 2026-10-20 修（用户 m00001「派蒙整个人黑白」/ Lead m00545）：
+                         *   这一步原来只看 `sphereMode === 'add'`，于是把派蒙的**主材质**
+                         *   （衣服 / 头发 / 披风，全部 `ADD + Texture\mc3.png`）整片改成了
+                         *   `AdditiveBlending`。她的主贴图是 JPEG（无 alpha，meanA=255）而且
+                         *   本身很亮（头发 meanRGB=(216,218,213)、衣服 (188,171,170)），
+                         *   加算完直接爆成纯白 + 泛光 ⇒ 看上去就是「黑白剪影」。
+                         *   实测二分：`?npcadd=0` 一开她立刻恢复彩色（见
+                         *   `_logs/asset/v_paimon_ab.jpg` 左右对照），所以根因在这一步，
+                         *   不是贴图 404、不是球面贴图乘黑、也不是 TSL 丢 `map`。
+                         *
+                         * 判据（`_logs/asset/addlayer_scan.py` 扫了全 15 个模型 23 条球面材质）：
+                         *   真·加算层的主贴图是**近乎全透明**的 `sp.png` / `spa_h.png`
+                         *   （meanA 0.1 ~ 16.2）；而被误伤的「主材质」meanA 全是 255。
+                         *   所以按主贴图的 mean alpha 分流，两边都稳（判别裕度 >200）。
+                         *   顺带被这一步修正的还有：芙宁娜「神之眼」、菲林斯「灯2」、
+                         *   奈芙尔「头饰」、桑多涅「目」「饰」—— 它们的主贴图也是 255。 */
+                        if (NPC_ADD) {
+                            let nAdd = 0;
+                            ms.forEach((m, mi) => {
+                                const meta = m?.userData?.mmdMaterial;
+                                if (meta?.sphereMode !== 'add') return;
+                                // 只动「加载器当成不透明」的那份：`transparencyMode==='alphaBlend'`
+                                // 的本来就按透明画，改成加算会把它变成一层发光。
+                                if (meta.transparencyMode && meta.transparencyMode !== 'opaque') return;
+                                const t = m?.map ?? m?.userData?.mmdTslTextureReferences?.diffuseMap;
+                                const a = alphaOf(t);
+                                if (a !== null && a >= 200) {
+                                    if (DEBUG) {
+                                        console.log(`[npc]   ${def.id} 跳过加算 #${mi}「${meta.name || '?'}」`
+                                            + `：主贴图 meanA=${a.toFixed(1)}（是不透明真材质，加算会爆白）`);
+                                    }
+                                    return;
                                 }
-                                return;
-                            }
-                            m.transparent = true;
-                            m.blending = THREE.AdditiveBlending;
-                            m.depthWrite = false;
-                            m.needsUpdate = true;
-                            nAdd++;
-                            if (DEBUG) {
-                                console.log(`[npc]   ${def.id} 加算层 #${mi}「${meta.name || '?'}」→ Additive`
-                                    + `（球面 ${String(meta.sphereTexturePath || '').split(/[\\/]/).pop() || '-'}`
-                                    + `，主贴图 meanA=${a === null ? '?' : a.toFixed(1)}）`);
-                            }
-                        });
-                        L.addFix += nAdd;
-                    }
-
-                    /* ④′② 漫反射贴图自带 alpha 的材质开 alphaTest。
-                     * 用 alphaTest 而不是 transparent：前者只丢弃透明像素、其余照旧走
-                     * 不透明队列，**没有排序问题**（transparent 会把整只模型拖进透明队列，
-                     * 三千多根发丝会互相穿插错乱）。 */
-                    if (NPC_ALPHA) {
-                        ms.forEach((m) => {
-                            if (m?.blending === THREE.AdditiveBlending) return;
-                            const t = m?.map ?? m?.userData?.mmdTslTextureReferences?.diffuseMap;
-                            if (!t) return;
-                            const a = alphaOf(t);
-                            if (a !== null && a < 200) {
-                                m.alphaTest = 0.5;
+                                m.transparent = true;
+                                m.blending = THREE.AdditiveBlending;
+                                m.depthWrite = false;
                                 m.needsUpdate = true;
-                                L.alphaFix++;
-                            }
-                        });
+                                nAdd++;
+                                if (DEBUG) {
+                                    console.log(`[npc]   ${def.id} 加算层 #${mi}「${meta.name || '?'}」→ Additive`
+                                        + `（球面 ${String(meta.sphereTexturePath || '').split(/[\\/]/).pop() || '-'}`
+                                        + `，主贴图 meanA=${a === null ? '?' : a.toFixed(1)}）`);
+                                }
+                            });
+                            L.addFix += nAdd;
+                        }
+
+                        /* ④′② 漫反射贴图自带 alpha 的材质开 alphaTest。
+                         * 用 alphaTest 而不是 transparent：前者只丢弃透明像素、其余照旧走
+                         * 不透明队列，**没有排序问题**（transparent 会把整只模型拖进透明队列，
+                         * 三千多根发丝会互相穿插错乱）。 */
+                        if (NPC_ALPHA) {
+                            ms.forEach((m) => {
+                                if (m?.blending === THREE.AdditiveBlending) return;
+                                const t = m?.map ?? m?.userData?.mmdTslTextureReferences?.diffuseMap;
+                                if (!t) return;
+                                const a = alphaOf(t);
+                                if (a !== null && a < 200) {
+                                    m.alphaTest = 0.5;
+                                    m.needsUpdate = true;
+                                    L.alphaFix++;
+                                }
+                            });
+                        }
+
+                        if (boneBounds) disposeHooks.push(attachMmdViewBounds(scene, model.mesh, boneBounds, true));
+                        if (NPC_SHARED_SKINNING) disposeHooks.push(attachMmdSkeletonBuffers(gl, model.mesh));
+                        if (resident) {
+                            actor = {
+                                model, rawHeight: rawH, groundOffset, disposeHooks,
+                                rest: captureRestPose(model),
+                                addFix: L.addFix - addFixBefore, alphaFix: L.alphaFix - alphaFixBefore,
+                            };
+                        }
                     }
 
                     /* ⑤ 烘焙静态站姿 */
@@ -1241,7 +1485,7 @@ export function NpcCrowd({
                         if (NPC_TAIL) {
                             const tchain = chainOf(bones, TAIL_CHAIN);
                             if (tchain.length >= 2) {
-                                L.tail.push({ bones: tchain, skel });
+                                L.tail.push({ holder, bones: tchain, skel });
                                 console.log(`[npc]   ${def.id} 骨链垂落 ${tchain.length} 节`);
                             }
                         }
@@ -1265,7 +1509,7 @@ export function NpcCrowd({
                                 // 不用 Math.random（每次刷新站位就变，没法复现）
                                 const h = hash01(0, i, 0x9e37);
                                 L.idle.push({
-                                    torso, bones: rigBones, skel,
+                                    holder, torso, bones: rigBones, skel,
                                     phase: h * Math.PI * 2,
                                     amp: NPC_IDLE_AMP * (0.7 + hash01(1, i, 0x85eb) * 0.6),
                                 });
@@ -1278,19 +1522,50 @@ export function NpcCrowd({
                             }
                         }
 
-                        L.placed.push({
-                            id: def.id, name: def.name, x: +spot.x.toFixed(2), z: +spot.z.toFixed(2),
-                            h: +(rawH * s).toFixed(3), mats, bones: bones.length,
-                        });
                         console.log(`[npc] ${def.name}(${def.id}) 就位 `
                             + `(${spot.x.toFixed(1)}, ${worldHeightCPU(spot.x, spot.z).toFixed(2)}, ${spot.z.toFixed(1)}) `
                             + `身高 ${(rawH * s).toFixed(3)} m（原始 ${rawH.toFixed(2)} 单位）`
                             + ` 骨 ${bones.length} 材质 ${mats}`);
                     } else {
-                        L.errors.push(`${def.id}: 骨架 ${bones.length} 根 / clip ${clip ? 'ok' : 'null'}`);
-                        console.warn(`[npc] ${def.id} 没有骨架或没有动作，只能停在绑定姿势`);
+                        throw new Error(`骨架 ${bones.length} 根 / clip ${clip ? 'ok' : 'null'}`);
                     }
+                    // 全部成功才提交：挂载顺序、探针和名册保持一致，即使中途换目标或有人失败。
+                    holder.updateMatrixWorld(true);
+                    host.add(holder);
+                    host.children.sort((a: NpcHolder, b: NpcHolder) => rosterIndex.get(a.npcId)! - rosterIndex.get(b.npcId)!);
+                    const index = host.children.indexOf(holder);
+                    L.holders.splice(index, 0, holder);
+                    L.placed.splice(index, 0, {
+                        id: def.id, name: def.name, x: +spot.x.toFixed(2), z: +spot.z.toFixed(2),
+                        h: +(rawH * s).toFixed(3), mats, bones: bones.length,
+                    });
+                    if (resident && actor) resident.models.set(def.id, actor);
+                    else { L.models.push(model); L.disposeMeshHooks.push(...disposeHooks); }
+                    if (cached) L.stats.reused++;
+                    const end = performance.now();
+                    if (L.stats.firstMs < 0) L.stats.firstMs = end - started;
+                    L.stats.order.push(def.id);
+                    L.stats.timings.push({
+                        id: def.id, loadMs: Math.round(loaded - begin), waitMs: Math.round(begin - step + uploadWait),
+                        warmMs: Math.round(bake - loaded - uploadWait),
+                        bakeMs: Math.round(end - bake), atMs: Math.round(end - started),
+                    });
+                    L.dirty = true;
                 } catch (e) {
+                    if (acquired) {
+                        // 卸载后旧 PMX 仍可能晚于新阶段的同名演员返回；只能归还自己持有的副本。
+                        if (resident?.models.get(def.id)?.model === acquired) resident.models.delete(def.id);
+                        for (const dispose of disposeHooks) safelyRelease(dispose);
+                        const failed = acquired;
+                        safelyRelease(() => pipeline.detach(failed));
+                        safelyRelease(() => disposeMmdModel(failed, { textures: 'none' }));
+                    }
+                    if (cancelled) return;
+                    L.idle.length = idleCount;
+                    L.tail.length = tailCount;
+                    L.hover.length = hoverCount;
+                    L.addFix = addFixBefore;
+                    L.alphaFix = alphaFixBefore;
                     L.errors.push(`${def.id}: ${String(e)}`);
                     console.error(`[npc] ${def.id} 加载失败`, e);
                 }
@@ -1300,57 +1575,31 @@ export function NpcCrowd({
             console.log(`[npc] 群像就绪：${L.placed.length}/${defs.length} 个角色，`
                 + `管线 attached = ${Array.isArray(pipeline.attached) ? pipeline.attached.length : '?'}`
                 + `${L.errors.length ? `，失败 ${L.errors.length} 个：${L.errors.join(' | ')}` : ''}`);
-        })();
+        })().catch(error => {
+            if (cancelled) return;
+            L.errors.push(`群像调度中断：${String(error)}`);
+            console.error('[npc] 群像调度中断', error);
+        });
 
-        /* ── 卸载清理 ────────────────────────────────────────────────────
-         * ⚠️⚠️ 2026-10-17 修：这里原来只有 `cancelled = true` —— 只打断了**加载**，
-         * 已经把模型挂上场景的那一份 GPU 资源一个都没还：
-         *   15 套 MMD（每套 ~30 万顶点 + 十几张 `tex/*.bmp` 贴图）+ 1 个 TSL 管线
-         *   （含 shadow proxy 与 `pipeline.attached` 里的全部材质引用）。
-         *
-         * 而这个组件的卸载**不是偶发**：`components/game/GameLayer.tsx:264-265` 用
-         * `key="npc-stand"` / `key="npc-sit"` 让「站着」和「坐着」两套群像互斥挂载，
-         * 委托阶段一推进就换 key ⇒ **必然销毁重建一次**；dev 下 StrictMode 双挂载
-         * 再翻一倍。旧的 `pipeline.dispose?.()` 只在 `:686` 那条「还没 attach 就被
-         * 取消」的早退路径上出现过，正常走完加载的那份永远没人 dispose。
-         *
-         * 顺序：先管线（它持有 attached 模型与材质映射），再按场景图兜底遍历
-         * 几何/材质/贴图（管线没覆盖到的部分也不漏），最后清引用。
-         * 只遍历**本组件自己的 group**（`groupRef`），不碰 `scene` ——
-         * 场景里还有别的组件的东西。 */
+        // 阶段只释放自己持有的资源，驻留模型和贴图留给 VenueNpcCrowd 统一清理。
         return () => {
             cancelled = true;
-            const L2 = live.current;
-            try {
-                L2.pipeline?.dispose?.();
-            } catch (e) {
-                console.warn('[npc] pipeline.dispose 抛错（忽略并继续清理模型）', e);
-            }
-            groupRef.current?.traverse((o: any) => {
-                if (!o?.isMesh) return;
-                o.geometry?.dispose?.();
-                const mats = Array.isArray(o.material) ? o.material : [o.material];
-                for (const m of mats) {
-                    if (!m) continue;
-                    // 材质上的贴图（MMD 的 diffuse / sphere / toon 全都是贴图）
-                    for (const k in m) {
-                        const v: any = (m as any)[k];
-                        if (v && v.isTexture) v.dispose?.();
-                    }
-                    m.dispose?.();
-                }
-            });
-            L2.pipeline = null;
-            L2.loader = null;
-            L2.clip = null;
-            L2.placed.length = 0;
-            L2.idle.length = 0;
-            L2.tail.length = 0;
-            L2.hover.length = 0;
-            L2.ready = false;
+            textureUpload.abort();
+            for (const holder of L.holders) holder.removeFromParent();
+            for (const dispose of L.disposeMeshHooks) safelyRelease(dispose);
+            for (const model of L.models) safelyRelease(() => L.pipeline?.detach(model));
+            if (!resident) safelyRelease(() => L.pipeline?.dispose());
+            for (const model of L.models) safelyRelease(() => disposeMmdModel(model, { textures: 'none' }));
+            if (!textureSession) closeTextures(pool);
+            L.disposeMeshHooks.length = L.holders.length = L.models.length = 0;
+            L.pipeline = L.loader = L.clip = null;
+            L.placed.length = L.idle.length = L.tail.length = L.hover.length = L.errors.length = 0;
+            L.stats = newStats();
+            L.addFix = L.alphaFix = L.loop = 0;
+            L.ready = L.dirty = false;
         };
         /* `sit` / `lay` / `limit` / `scatterOpts` 都是加载期一次性的：改了必须换 `key`。 */
-    }, [gl, scene]);
+    }, [gl, scene, textureSession]);
 
     /* 每帧只提交一次：`prepareRender` 会遍历 **全部** attached 模型做
      * 稀疏 morph / 材质状态 / 接收者可见性同步 —— 一个管线一次就够。
@@ -1364,12 +1613,23 @@ export function NpcCrowd({
      *   `?npc=0` 128.4 / 1 个 99.8 / 3 个 74.3 / 6 个 51.9 / 8 个 42.9 / 15 个 30.1 fps
      * ⇒ 保持逐帧。要提帧率只有两条：`?npcoutline=0`（37.8 fps，砍掉一半
      * draw call）或 `?npcn=<N>`（少摆几个）。 */
-    useFrame(() => {
+    useFrame(({ camera }) => {
         const L = live.current;
         /* `visible` 为假时整群不渲染（`WorldController` 的 `?env=0` 会关掉），
          * 这时候再刷骨骼纯属白烧 —— 直接跳过。注意不能只靠 `<group visible>`：
          * three 只跳过 **draw**，`useFrame` 里这一坨照样每帧跑。 */
-        if (!visibleRef.current) return;
+        if (!visibleRef.current || !L.holders.length) return;
+        // 必须先搬到相机最近副本，再做视锥、骨骼与剔除调度。换副本时刷新原先冻结的矩阵。
+        for (const h of L.holders) {
+            const { x, z } = h.position;
+            const spot: NpcSpot = h.userData.spot;
+            nearestRegionCenter(camera.position.x, camera.position.z, spot.x, spot.z, h.position);
+            if (x !== h.position.x || z !== h.position.z) h.lastUpdate = -Infinity;
+        }
+        if (NPC_ACTIVITY) {
+            updateNpcActivity(L.holders, camera, gl.domElement.height, uTime.value, priorityNpc());
+            if (!L.dirty && !L.holders.some(h => h.active)) return;
+        }
         /* 站立待机微动：先写骨、再 `skeleton.update()`、最后 `prepareRender`。
          * 顺序不能反 —— `prepareRender` 之后紧接着就是渲染，中间再没有刷
          * 骨骼矩阵的机会。时间源用共享的 `uTime`（单调、带整数回绕，见
@@ -1377,7 +1637,7 @@ export function NpcCrowd({
          * 截图可以复现。 */
         if (L.idle.length) {
             const w = (uTime.value as number) * NPC_IDLE_SPEED * (Math.PI * 2 / IDLE_PERIOD);
-            for (const rig of L.idle) applyIdle(rig, w);
+            for (const rig of L.idle) if (rig.holder.active) applyIdle(rig, w);
         }
         /* 配件骨链垂落：等烘焙姿势 + 待机微动都写完之后再投影，否则会被微动
          * 里对 `上半身` 的那一步带着一起转走。爱诺后腰那条「尾巴」本该自然垂着，
@@ -1389,16 +1649,17 @@ export function NpcCrowd({
          * 尾巴反而上翘；而且投影是**收敛**的 —— 转过一次后 `angle≈0`，之后每帧
          * 只做 1° 量级的微修正（躯干微动会带着链轻微偏航），不会越转越偏。
          * 六根骨、最多一个人命中，代价可忽略。`?npctail=0` ⇒ `L.tail` 为空，跳过。 */
-        for (const rg of L.tail) droopChain(rg.bones, TAIL_DROOP_W, rg.skel, TAIL_BACK_K);
+        for (const rg of L.tail) if (rg.holder.active) droopChain(rg.bones, TAIL_DROOP_W, rg.skel, TAIL_BACK_K);
         /* 派蒙悬浮的上下浮动：峰峰值 = 2×amp ≤ 3 cm（缺省 amp 0.015）。
          * 时间源同样走共享的 `uTime` ⇒ `?tfreeze=` 一钉，浮动也定住，截图可复现；
          * 相位里不用随机数，A/B 两张图能逐像素对上。 */
         if (L.hover.length) {
             const t = uTime.value as number;
             const w = t * (Math.PI * 2 / PAIMON_BOB_PERIOD);
-            for (const hv of L.hover) hv.holder.position.y = hv.baseY + Math.sin(w) * hv.amp;
+            for (const hv of L.hover) if (hv.holder.active) hv.holder.position.y = hv.baseY + Math.sin(w) * hv.amp;
         }
         if (L.pipeline) L.pipeline.prepareRender(scene);
+        L.dirty = false;
     }, 0);
 
     /* 探针：给无头脚本读数（`window.__npc.list()`）
@@ -1411,9 +1672,15 @@ export function NpcCrowd({
      *   返回值的 `dx > 0` ⇒ yaw=0 时面朝 +Z。`yaw` 是把 (0,0,1) 旋到前向所需的角，
      *   可直接拿去算「面朝会场中心」的正确公式。 */
     useEffect(() => {
-        (window as unknown as { __npc?: unknown }).__npc = {
+        const target = window as unknown as { __npc?: unknown };
+        const probe = {
             on: NPC_ON,
             ready: () => live.current.ready,
+            perf: () => ({ ...live.current.stats, order: [...live.current.stats.order],
+                enabled: NPC_PERF, tier: qualityProfile.tier, sit,
+                active: live.current.holders.filter(h => h.active).map(h => h.npcId),
+                pooled: textureSession?.models.size ?? 0,
+            }),
             count: () => live.current.placed.length,
             list: () => live.current.placed,
             errors: () => live.current.errors,
@@ -1507,9 +1774,9 @@ export function NpcCrowd({
             },
             /* 站立待机微动的读数 —— 证明「微动真的接上了」而不是只有代码。
              * `?npcidle=0` 时 `idle()` 返回空数组。 */
-            idle: () => live.current.idle.map((r, i) => ({
-                i,
-                id: live.current.placed[i]?.id ?? '?',
+            idle: () => live.current.idle.map(r => ({
+                i: live.current.holders.indexOf(r.holder),
+                id: r.holder.npcId,
                 torso: rawName(r.torso),
                 bones: r.bones.length,
                 phase: +r.phase.toFixed(3),
@@ -1566,7 +1833,7 @@ export function NpcCrowd({
             /* 本群像此刻的**真值快照**：座位环位 + 派蒙与椅子的关系（第十轮 t2）。
              *
              * 为什么不满足于 `idleProbe(5)`：它的 idx 是 `group.children` 的下标，
-             * 加载是异步串行的，谁先就位谁下标小 —— 想点名「派蒙」必须按 id 查。
+             * 异步补齐会按名册顺序插入，查「派蒙」必须用 id，不能缓存旧下标。
              *
              * 读数口径（y 一律世界坐标，米 —— 她座位处地面是 0.345 m，不是 0）：
              *   feet   脚底 = センター − 坐姿髋高（与 `fitChairsToNpc` 同一口径）
@@ -1630,7 +1897,9 @@ export function NpcCrowd({
             /* 全部 15 席的「脚底离地」一览 —— 一眼看出只有派蒙没坐在椅面上 */
             relAll: () => live.current.placed.map((p) => (window as any).__npc.rel(p.id)),
         };
-    }, []);
+        target.__npc = probe;
+        return () => { if (target.__npc === probe) delete target.__npc; };
+    }, [sit, textureSession]);
 
     return <group ref={groupRef} visible={visible} />;
 }

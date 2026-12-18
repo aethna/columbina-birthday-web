@@ -26,7 +26,9 @@ const KEEP_B = Array.from({ length: KEEP_OUT_MAX }, (_, i) => {
  * 所以我们只要改这些 Vector4 的数值，**下一帧** compute shader 就用新值。
  * 阶段切换时调一次即可（`GameLayer.tsx` 里 `showFeast` 的 effect）。
  */
+export let keepOutRevision = 0;
 export function syncKeepOutUniforms() {
+    keepOutRevision++;
     for (let i = 0; i < KEEP_OUT_MAX; i++) {
         const o = KEEP_OUT[i] ?? KEEP_OUT_EMPTY;
         KEEP_A[i].set(o.x, o.z, o.rx, o.rz);
@@ -34,14 +36,23 @@ export function syncKeepOutUniforms() {
     }
 }
 
-export function useGrassUniforms() {
+/** 空中、游泳或角色尚未入场时不能隔空踩草。落地即使 XZ 不变也要刷新缓存。 */
+export function updateGrassContact(compute: ReturnType<typeof createGrassUniforms>['compute'], player?: THREE.Object3D | null) {
+    const motion = player?.userData.locomotion;
+    const contact = player && motion?.mode !== 'swim' && motion?.contact !== false ? 1 : 0;
+    if (compute.uContact.value === contact) return;
+    compute.uContact.value = contact;
+    compute.revision++;
+}
 
-    const [params] = useControls('Grass', () => createGrassControls(), { collapsed: true })
-
-
-    const uniforms = useMemo(() => (
+export function createGrassUniforms() {
+    return (
         {
             compute: {
+                revision: 0,
+                uDispatchRectangle: uniform(new THREE.Vector4()),
+                uDetailRectangle: uniform(new THREE.Vector4()),
+                uClearanceMap: uniform(new THREE.Vector3()),
                 // Shape Parameters
                 uBladeHeightMin: uniform(0.4),
                 uBladeHeightMax: uniform(0.8),
@@ -72,8 +83,8 @@ export function useGrassUniforms() {
                 uViewProjectionMatrix: uniform(new THREE.Matrix4()),
                 uCameraPosition: uniform(new THREE.Vector3()),
                 uGroupOffset: uniform(new THREE.Vector3()),
-                uGridIndex: uniform(new THREE.Vector2(0, 0)),
                 uCharacterWorldPos: uniform(new THREE.Vector3(0, 0, 0)),
+                uContact: uniform(0),
                 uCharacterPushRadius: uniform(0.8),
                 uCharacterPushAmount: uniform(0.3),
 
@@ -93,6 +104,7 @@ export function useGrassUniforms() {
                 uKeepB: uniformArray(KEEP_B, 'vec4'),
             },
             material: {
+                uFootprint: uniform(new THREE.Vector3()),
                 uWindSwayFreqMin: uniform(0.4),
                 uWindSwayFreqMax: uniform(1.5),
                 uWindSwayStrength: uniform(0.1),
@@ -117,7 +129,12 @@ export function useGrassUniforms() {
                 uCharacterPushAmount: uniform(0.3),
                 uCharacterFlattenAmount: uniform(0.5)
             }
-        }), [])
+        })
+}
+
+export function useGrassUniforms() {
+    const [params] = useControls('Grass', () => createGrassControls(), { collapsed: true })
+    const uniforms = useMemo(createGrassUniforms, [])
 
     useEffect(() => {
         uniforms.compute.uBladeHeightMin.value = params.bladeHeightMin
@@ -146,6 +163,7 @@ export function useGrassUniforms() {
         // Character interaction (used in compute for push vector)
         uniforms.compute.uCharacterPushRadius.value = params.pushRadius
         uniforms.compute.uCharacterPushAmount.value = params.pushAmount
+        uniforms.compute.revision++
     }, [params, uniforms.compute])
 
     useEffect(() => {

@@ -1,12 +1,17 @@
 import * as THREE from "three/webgpu";
 import {
   Fn,
+  If,
+  materialEmissive,
+  attribute,
+  atan,
+  sin,
+  cos,
+  fract,
   vec3,
   vec2,
   instancedArray,
   instanceIndex,
-  cameraProjectionMatrix,
-  cameraViewMatrix,
   cameraPosition,
   modelWorldMatrix,
   vec4,
@@ -22,22 +27,17 @@ import {
   length,
   oneMinus,
   smoothstep,
-  step,
   sqrt,
   max,
   varying,
   abs,
   clamp,
-  mul,
   transformNormalToView,
   faceDirection,
   pmremTexture,
   uniform,
-  mx_noise_float,
   remapClamp,
   materialRoughness,
-  materialEmissive,
-  storage,
 } from "three/tsl";
 
 import {
@@ -52,10 +52,13 @@ import {
   applySlopeAlignment,
   applyViewDependentTilt,
 } from "./shaderHelpers";
-import { uTime, uWindDir, uGlobalHueShift } from "../../../core/shaders/uniforms";
+import { uTime, uWindDir, uGlobalHueShift, uWindFacing, uWindScale, uWindSpeed, uWindStrength, uSkyBlend, uVacuumNight } from "../../../core/shaders/uniforms";
+import { GRASS_LAYOUT } from "./config";
+import { southFieldNode, meadowTipNode, landscapeTint } from '../../../core/shaders/worldHeight';
+import { RAIL_ON } from '../../../core/world/railway';
 import { shiftHSV } from "../../../../packages/three-core/src/utils/tsl/color";
 /* ★ 分区草密度：月球那片地长出草来是穿帮的（见 `core/worldRegions.ts` 的 grass.density） */
-import { regionGrassMaskNode, grassHeightScaleNode, forestWeightNode, hexToVec3, FOREST_GRASS_BASE, FOREST_GRASS_TIP, craterFloorWeightNode, CRATER_GRASS_BASE, CRATER_GRASS_TIP, CRATER_GRASS_HEIGHT_K, CRATER_GRASS_WIDTH_K } from "../../../core/shaders/worldHeight";
+import { regionGrassMaskNode, forestWeightNode, hexToVec3, FOREST_GRASS_BASE, FOREST_GRASS_TIP, craterFloorWeightNode, CRATER_GRASS_BASE, CRATER_GRASS_TIP } from "../../../core/shaders/worldHeight";
 
 /**
  * Creates a grass material with vertex shader that scales blade geometry
@@ -65,40 +68,30 @@ export function createGrassMaterial(
   grassData: ReturnType<typeof instancedArray>,
   visibleIndicesBuffer: ReturnType<typeof instancedArray>,
   uniforms: Record<string, any>,
-  lodDebugColor?: THREE.Color, // LOD debug color for visualization
+  cluster = false,
 ) {
+  const { reference, sparse } = GRASS_LAYOUT;
 
   // Define varyings for passing data from vertex to fragment
   const vGeoNormal = varying(vec3(0.0));
   const vHeight = varying(float(0.0));
   const vDistFade = varying(float(0.0));
   const vWorldPos = varying(vec3(0.0));
+  const vRegion = varying(vec2(0));
+  const vSouth = varying(vec2(0));
+  const vLand = varying(vec3(1));
   const vSide = varying(vec3(0.0));
   const vClumpSeed = varying(float(0.0));
   const vBladeSeed = varying(float(0.0));
-  const vCrackleNoise = varying(float(0.0));
 
   const near = 15;
   const far = 30;
 
-  /* 草场圆盘边缘的高度渐隐区间（米）。圆盘半径 = `DEFAULT_GRASS_AREA_SIZE / 2` = 40，
-     见 `grassCompute.ts` 的 `isInCircle`。取最后 25% 半径做过渡。
-     ⚠️ 改了 `config.ts` 的 `DEFAULT_GRASS_AREA_SIZE` 这里要跟着改。 */
-  const GRASS_EDGE_FADE_IN = 30;
-  const GRASS_EDGE_FADE_OUT = 40;
-
   const material = new THREE.MeshStandardNodeMaterial();
   material.side = THREE.DoubleSide;
-  /* ★ 分区草密度靠 alpha 裁剪实现：月球那块地的叶片 alpha 是 0，在这里被丢掉。
-     原来 alpha 恒为 1，且没开 alphaTest —— 见下面 colorNode 的改动。 */
-  material.alphaTest = 0.5;
-
-  // LOD debug color uniform (for coloring different LODs)
-  const uLodDebugColor = uniform(
-    lodDebugColor
-      ? vec3(lodDebugColor.r, lodDebugColor.g, lodDebugColor.b)
-      : vec3(1.0, 1.0, 1.0) // Default white if not provided
-  );
+  // Only the reference tier samples the per-pixel region mask. Other tiers already
+  // skip forbidden roots and taper the rest in compute, without an alpha-test pass.
+  material.alphaTest = reference ? 0.5 : 0;
 
   const uGroupOffset = uniforms.uGroupOffset ?? uniform(new THREE.Vector3(0, 0, 0));
 
@@ -112,48 +105,28 @@ export function createGrassMaterial(
     const d3 = data.get("data3").toConst();
 
     const instancePos = d0.xyz;
-    const bladeType = floor(d0.w.mul(3.0));
-    /* ★ 2026-10-20 复审（lead QA 问题 2「俯视像暗绿苔藓」）：坑内叶片**加宽**（×1.5）。
-       坑底草是稀疏插在红褐土上的，40 m 俯视时细叶之间露出大片土色 ⇒ 读成苔藓斑点。
-       加宽叶片不改密度、不改高度，覆盖感立刻上来，近距离也不失真（草叶本就宽窄不一）。
-       只乘坑底权重，坑外逐位不变。 */
-    const wCraterK = mix(float(1.0), float(CRATER_GRASS_WIDTH_K), craterFloorWeightNode(vec2(instancePos.x, instancePos.z)));
-    const width = d1.x.mul(wCraterK);
-    /* ★ 区域草场闸门（第一道，也是最可靠的一道）：把叶片高度乘上闸门值。
-       ⚠️ 光靠 colorNode 的 alpha + alphaTest **实测不够** —— `R_grass_gate_16s.png`
-       里人物在 `z=-78`、离月球圆心只剩 92 m（按新闸门草密度已经是 0），
-       草照样从脚下密铺到地平线。高度归零是几何上一定看不见的，
-       所以两道保险一起上：这里把高度压到 0，colorNode 那边再把 alpha 压到 0。
-       —— 2026-10-08 */
-    const gate = regionGrassMaskNode(vec2(instancePos.x, instancePos.z));
-    /* ★ 森林里的草**压低**（用户 m07705：继续用原本的草地，长度缩小）。
-       会场那套草是齐人高的，进到林子里就成了稀树草原；压到 42% 之后
-       正好当林下地被。⚠️ 只压高度、不压密度 —— 密度归 `regionGrassMaskNode`。 */
-    const heightScale = grassHeightScaleNode(vec2(instancePos.x, instancePos.z));
-    /* ★ 草场**边缘渐隐**（2026-10-10）。
-       草只有一块半径 40 m 的**圆盘**（`grassCompute.ts:130` 的
-       `isInCircle = length(worldPos - uGroupOffset) < GRASS_AREA_SIZE * 0.5`），
-       而且这块圆盘是跟着相机跳格搬家的。圆盘边界本来是**一刀切**：
-       40 m 之内齐刷刷一片草、之外一根没有 ⇒ 抬头就是一条**硬圆弧**，
-       绿草和远处地形之间像贴了一张纸边（`NT_eye` v1/v2 里那条缝）。
-       这里把最后 25% 半径内的草**高度渐压到 0**，让草"缩短着没入地面"，
-       边界就从一条线变成一段过渡。
-       ⚠️ 用 `uGroupOffset`（圆盘中心）而不是相机距离 —— 圆盘本身跟着相机走，
-          用相机距离会在移动时出现一圈跟着走的环。 */
-    const rLocal = length(instancePos.xz.sub(uGroupOffset.xz));
-    const edgeFade = float(1).sub(smoothstep(float(GRASS_EDGE_FADE_IN), float(GRASS_EDGE_FADE_OUT), rLocal));
-    /* ★ 2026-10-20 task-17 复审（用户 m01992 / lead QA）：坑内那片草**拔高一档**。
-       原因：坑底是碗形深处，40 m 俯视时齐会场高度的草只剩一层「苔藓感」，
-       用户要的是「飞船周围是草叶」；×1.28 之后才有草的轮廓，又不至于埋掉船腹
-       （船腹离地 0.66 m，草高 ~0.55 m × 1.28 ≈ 0.70 m，仍碰不到龙骨，
-        且船体投影内由 `keepOut` 压到 8% ⇒ 穿模风险仍为 0）。
-       只乘坑底权重 `craterFloorWeightNode`，坑外（会场/森林）逐位不变。 */
-    const hCrater = mix(float(1.0), float(CRATER_GRASS_HEIGHT_K), craterFloorWeightNode(vec2(instancePos.x, instancePos.z)));
-    const height = d1.y.mul(gate).mul(heightScale).mul(edgeFade).mul(hCrater);
+    const bladeType = floor(d0.w);
+    const width = d1.x;
+    // Height and bend already include the layer's 3-D fade. Never apply a
+    // second, flat mask centred on the snapped group here.
+    const fan = cluster ? attribute('fan', 'float') : float(0);
+    const dist = length(cameraPosition.sub(instancePos));
+    const spread = smoothstep(6,18,dist);
+    const wing = abs(fan);
+    const leafSeed = fract(d2.w.mul(7.13).add(fan.mul(.29)));
+    const shape = mix(float(1), float(.93), wing);
+    const height = d1.y.mul(mix(float(1), leafSeed.mul(.32).add(.71), wing)).max(.00001);
     const bend = d1.z;
-    const windStrength01 = d1.w;
-    const rotSin = d2.x;
-    const rotCos = d2.y;
+    // Cached instances do not contain a time sample. Two world-space travelling waves
+    // drive coherent yaw/push, plus the original per-tip sway below, even at rest.
+    const flow = instancePos.xz.mul(uWindScale).add(getWindDirection(uWindDir)().xz.mul(uTime).mul(uWindSpeed));
+    const windStrength01 = reference ? d1.w : sin(dot(flow, vec2(3.1, 1.4))).mul(.09)
+      .add(sin(dot(flow, vec2(-1.7, 4.3))).mul(.06)).add(.5).mul(uWindStrength);
+    // Preserve the common gust but vary the yaw on either side of the curved blade.
+    const yaw = reference ? atan(d2.x,d2.y) : d2.x.add(d2.y.mul(uWindFacing).mul(windStrength01)).add(Math.PI);
+    const angle = yaw.add(fan.mul(leafSeed.mul(.4).add(.24)));
+    const rotSin = sin(angle);
+    const rotCos = cos(angle);
     const clumpSeed01 = d2.z;
     const perBladeHash01 = d2.w;
     const tnX = d3.x;
@@ -167,8 +140,6 @@ export function createGrassMaterial(
 
     const worldBasePos = instancePos;
     const worldXZ = vec2(worldBasePos.x, worldBasePos.z);
-
-    const dist = length(cameraPosition.sub(worldBasePos));
 
     // Calculate wind distance falloff (1.0 = full wind at near, 0.0 = no wind at far)
     // If uWindDistanceEnd is not set (0), use full wind strength
@@ -220,9 +191,16 @@ export function createGrassMaterial(
 
     const widthFactor = t.add(uniforms.uBaseWidth).mul(pow(float(1.0).sub(t), uniforms.uTipThin));
 
-    const lposBase = spineWithSway.add(side.mul(width).mul(widthFactor).mul(s));
+    const wingOffset = fan.mul(height).mul(.12).mul(t);
+    const lposBase = spineWithSway.add(side.mul(width.mul(shape).mul(widthFactor).mul(s).add(wingOffset)));
     const lposXZ = rotateFast(vec2(lposBase.x, lposBase.z));
     let lpos = vec3(lposXZ.x, lposBase.y, lposXZ.y);
+    if (cluster) {
+      // The anchor is attached to the ground, not to the rotating wind phase. Offset
+      // on the tangent plane (before slope alignment) to hide rows without floating.
+      const offset = fan.mul(mix(float(.038),float(.098),spread)).mul(GRASS_LAYOUT.width);
+      lpos = lpos.add(vec3(d2.w.sub(.5).mul(2), 0, leafSeed.sub(.5).mul(2)).mul(offset));
+    }
 
     // Character push: apply pre-computed push vector (direction * strength from compute)
     const pushLen = length(pushVector);
@@ -239,12 +217,20 @@ export function createGrassMaterial(
     const sideXZ = rotateFast(vec2(side.x, side.z));
     let sideRotated = normalize(vec3(sideXZ.x, side.y, sideXZ.y));
 
-    // Rotate tangent vector
-    const tangentXZ = rotateFast(vec2(tangent.x, tangent.z));
-    let tangentRotated = normalize(vec3(tangentXZ.x, tangent.y, tangentXZ.y));
-
     // Slope Alignment: Align the local "Up" vector (0,1,0) to the "Terrain Normal"
-    applySlopeAlignment(tn, lpos, tangentRotated, sideRotated, normalRotated);
+    // 光圈只影响落脚点及前景的一小段，保留草根，不改实例数或触发全场重算。
+    const stamp = uniforms.uFootprint;
+    const pressedY = lpos.y.toVar();
+    If(stamp.z.greaterThan(0), () => {
+      const delta = worldXZ.sub(stamp.xy);
+      const view = cameraPosition.xz.sub(stamp.xy);
+      const axis = view.div(length(view).max(.001));
+      const offset = delta.sub(axis.mul(dot(delta, axis).clamp(0, .78)));
+      const amount = oneMinus(smoothstep(.16, 1.10, dot(offset, offset))).mul(stamp.z);
+      pressedY.mulAssign(oneMinus(amount.mul(.955)));
+    });
+    lpos = vec3(lpos.x, pressedY, lpos.z);
+    applySlopeAlignment(tn, lpos, sideRotated, normalRotated);
 
     const worldPos = vec3(
       instancePos.x.add(lpos.x),
@@ -259,7 +245,7 @@ export function createGrassMaterial(
       normalRotated,
       uvCoords,
       t,
-      uniforms.uThicknessStrength,
+      uniforms.uThicknessStrength.mul(shape).mul(smoothstep(0,.014,width)),
       modelWorldMatrix,
       cameraPosition
     );
@@ -270,15 +256,13 @@ export function createGrassMaterial(
     const worldPosFinal = worldPos.add(tiltDeltaWorld);
     const worldPosFinal4 = vec4(worldPosFinal.x, worldPosFinal.y, worldPosFinal.z, float(1.0));
 
-    const noiseScale = float(2.0);
-    const noisePos = worldPosFinal.mul(noiseScale);
-    const movingNoisePos = vec3(noisePos.x, noisePos.y.sub(uTime.mul(2.0)), noisePos.z);
-
-    vCrackleNoise.assign(mx_noise_float(movingNoisePos));
     vGeoNormal.assign(normalRotated);
     vHeight.assign(t);
     vDistFade.assign(smoothstep(float(near), float(far), dist));
-    vWorldPos.assign(worldPosFinal);
+    if (reference) vWorldPos.assign(worldPosFinal);
+    else vRegion.assign(vec2(d1.w, fract(d0.w).mul(2)));
+    if (RAIL_ON) vSouth.assign(southFieldNode(instancePos.xz));
+    vLand.assign(landscapeTint(instancePos.xz));
     vSide.assign(sideRotated);
     vClumpSeed.assign(clumpSeed01);
     vBladeSeed.assign(perBladeHash01); 
@@ -313,16 +297,21 @@ export function createGrassMaterial(
       baseNormal.add(sideNorm.mul(ny).mul(widthNormalStrength))
     );
 
-    // Transform to view space
-    // Multiply by faceDirection to handle double-sided rendering correctly
-    // faceDirection is 1.0 for front faces and -1.0 for back faces
-    return transformNormalToView(geoNormal).mul(faceDirection);
+    // A sparse, backlit patch exposes the undersides formerly hidden by neighbouring
+    // blades. Wrap only the downward-facing lobe toward the sky, preserving the
+    // midrib and the moving specular response on the upper surface.
+    const facing = geoNormal.mul(faceDirection);
+    const lift = oneMinus(facing.y.max(0)).mul(sparse ? .32 : .21);
+    // At subpixel sizes the normals converge toward the field's mean instead
+    // of alternating between black backs and bright tips at the horizon.
+    const blade = reference ? facing : vec3(facing.x, facing.y.max(-.1).add(lift), facing.z);
+    return transformNormalToView(mix(blade, vec3(0,1,0), vDistFade.mul(.72)));
   })();
 
   // Calculate AO factor (reusable across colorNode, roughnessNode, and envNode)
   const calculateAO = () => {
     return mix(
-      float(0.35),
+      float(reference ? .35 : sparse ? .51 : .45),
       float(1.0),
       clamp(pow(vHeight, uniforms.uAOPower), float(0.0), float(1.0))
     );
@@ -333,22 +322,25 @@ export function createGrassMaterial(
     /* ★ 森林里把草**染绿**（用户 m07705：「颜色改成绿色，不就是森林里的地面了么」）。
        只换 base/tip 两支颜色，后面的 clump/blade 种子变化与 AO 照常，
        所以林下草地仍有疏密深浅，不是一块平色。 */
-    const wForest = forestWeightNode(vWorldPos.xz);
+    const wForest = reference ? forestWeightNode(vWorldPos.xz) : vRegion.x;
     /* ★★ 2026-10-20 task-17：月坑「飞船草区」改**绿色**（用户 m01992 原话：
        「飞船周围 + 飞船底部 = 绿色草叶（成片、颜色绿）」）。
        ⚠️ 这是**两套**配色：会场/森林的草是朱红家族（`uBaseColor/uTipColor` +
        `FOREST_GRASS_*`），坑内草区是绿（`CRATER_GRASS_*`），由 `wCrater` 分开，
        坑外 `wCrater = 0` ⇒ 会场与森林逐位不变（零回归）。
        手法与森林那支完全相同：只换 base/tip 两支颜色，clump/blade 种子变化与 AO 照常。 */
-    const wCrater = craterFloorWeightNode(vWorldPos.xz);
-    const baseC = mix(
+    const wCrater = reference ? craterFloorWeightNode(vWorldPos.xz) : vRegion.y;
+    const regionDensity = reference ? regionGrassMaskNode(vWorldPos.xz, wCrater) : float(1);
+    const oldBase = mix(
       mix(uniforms.uBaseColor, hexToVec3(FOREST_GRASS_BASE), wForest),
       hexToVec3(CRATER_GRASS_BASE), wCrater,
     );
-    const tipC = mix(
+    const oldTip = mix(
       mix(uniforms.uTipColor, hexToVec3(FOREST_GRASS_TIP), wForest),
       hexToVec3(CRATER_GRASS_TIP), wCrater,
     );
+    const baseC = RAIL_ON ? mix(oldBase,hexToVec3('#164d3d'),vSouth.x) : oldBase;
+    const tipC = RAIL_ON ? mix(oldTip,meadowTipNode(vSouth.y),vSouth.x) : oldTip;
     // Base Color (Height Gradient)
     const color = mix(baseC, tipC, vHeight);
     
@@ -361,11 +353,7 @@ export function createGrassMaterial(
     finalColor = finalColor.mul(calculateAO());
 
     // Distance-based Shading Simplification
-    const grayValue = dot(finalColor, vec3(float(0.333)));
-    const distFadeFactor = vDistFade.mul(float(0.35));
-    finalColor = finalColor
-      .mul(oneMinus(distFadeFactor))
-      .add(vec3(grayValue).mul(distFadeFactor));
+    finalColor = mix(finalColor, tipC.mul(.23).mul(clumpSeedFactor), vDistFade.mul(.87));
 
 
     const hueShifted = shiftHSV(finalColor, vec3(uGlobalHueShift, float(0.0), float(0.0)));
@@ -373,9 +361,13 @@ export function createGrassMaterial(
        用 **世界坐标**（vWorldPos）而不是局部坐标 —— 整片草跟着相机跳格，
        用局部坐标会让整块草地一起忽隐忽现。区域边界是几十米的尺度，
        一片叶子只有 0.5 米，所以叶内插值不会出问题。 */
-    const regionDensity = regionGrassMaskNode(vWorldPos.xz);
-    return vec4(hueShifted, regionDensity);
+    return vec4(hueShifted.mul(vLand), regionDensity);
   })();
+
+  // 背光草保留冷色天光，沿草根到草尖渐强。白天和真空区不补，沿用原有材质发光色。
+  const night = oneMinus(uSkyBlend).mul(oneMinus(uVacuumNight));
+  material.emissiveNode = materialEmissive.add(vec3(.011, .015, .031)
+    .mul(night).mul(vHeight.mul(1.2).add(.38)).mul(vClumpSeed.mul(.38).add(.81)));
 
   // Override roughness with AO effect: bottom (low AO) is rougher, top (high AO) is smoother
   material.roughnessNode = Fn(() => {
@@ -398,13 +390,6 @@ export function createGrassMaterial(
     return vec3(0.0, 0.0, 0.0);
   })();
 
-
-  // material.fragmentNode = Fn(() => {
-  //   return vec4(uLodDebugColor, 1.0);
-  //   const windStrength01 = data.get("windStrength01").toConst();
-  //   return vec4(windStrength01, 0.0, 0.0, 1.0);
-  //   return windStrength01;
-  // })();
 
   return {
     material,

@@ -35,6 +35,7 @@
  * 「卡死」。定时窗口既能兑现「互动期间别乱转」，又不会让人失去控制权。
  */
 import { useGameStore } from '../store/gameStore';
+import { tdiff, tdiffZ } from '../worldWrap';
 
 export interface Interactable {
     /** 唯一 id，例如 `desk` / `mailbox` / `npc:lyney` / `point:rose:0`。 */
@@ -97,8 +98,8 @@ export function updateNearest(px: number, pz: number): void {
     let bestD2 = Infinity;
     for (const it of reg.values()) {
         if (!it.enabled()) continue;
-        const dx = it.x - px;
-        const dz = it.z - pz;
+        const dx = tdiff(it.x, px);
+        const dz = tdiffZ(it.z, pz);
         const d2 = dx * dx + dz * dz;
         const r = it.radius ?? 2.6;
         if (d2 > r * r) continue;

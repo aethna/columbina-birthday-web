@@ -3,12 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useThree, useFrame } from '@react-three/fiber'
 import {
     Fn,
+    If,
     vec2,
     vec3,
     vec4,
     float,
     mix,
     positionLocal,
+    normalFlat,
     modelWorldMatrix,
     cameraViewMatrix,
     cameraPosition,
@@ -29,6 +31,8 @@ import { uniform as tslUniform } from 'three/tsl'
 import { DEFAULT_GRASS_AREA_SIZE } from './grass/core/config'
 import {
     getWorldHeight,
+    localWorldNode,
+    baseDetailWeightNode,
     regionGroundColorNode,
     groundGrainNode,
     detailPerturbNode,
@@ -40,6 +44,8 @@ import {
     renderFadeReport,
     /* t3: distance fade of the bright far floor (color + geometry), see worldHeight.ts */
     groundFadeNode,
+    lakeGroundFadeMaskNode,
+    coastLandMaskNode,
     groundGeomFadeNode,
     groundFadeCPU,
     groundGeomFadeCPU,
@@ -53,8 +59,13 @@ import {
     craterFloorWeightNode,
     craterBlueWeightNode,
 } from '../core/shaders/worldHeight'
-import { REGION_BY_ID, CRATER_GRAIN_ON, worldHeightCPU } from '../core/worldRegions'
-import { loadMoonRegolith, loadMoonMeteor, type GroundMaps } from '../core/textures/groundMaps'
+import { CF_OUT, CRATERS, REGION_BY_ID, CRATER_GRAIN_ON, LAKE_ON, worldHeightCPU } from '../core/worldRegions'
+import { tdiff, tdiffZ } from '../core/worldWrap'
+import { RAIL_ON } from '../core/world/railway'
+import { MEADOW_ON } from './flower/meadow'
+import { meadowOutputNode, solidTerrainMaterial } from './flower/meadowGround'
+import { loadMoonRegolith, loadMoonMeteor, releaseMoonMaps } from '../core/textures/groundMaps'
+import { createMoonSlots } from '../core/textures/moonSlots'
 /* ★ t6（第四轮追加任务 5）：月坑土壤 / 岩石的真实 PBR 层。
    本模块只出「材料因子」，**内部不乘 renderFade** —— t4 的 40 m 语义由下面
    每一处 `.mul(renderFade)` 原样保留（见 t6 接线处的逐行说明）。 */
@@ -86,6 +97,7 @@ import { useGrassUniforms } from './grass/hooks/useGrassUniforms'
  * 颗粒只改反照率、微观法线只改光照，都不进高度 ⇒ 关掉它们道具的位置一模一样。 */
 const GRAIN_ON = QNUM('grain', 1)! > 0 ? 1 : 0
 const DETAIL_ON = QNUM('detail', 1)! > 0 ? 1 : 0
+const SKIP_ZERO_TERRAIN_LAYERS = QNUM('terrainshade', 1) !== 0
 /* `?caustic=` / `?watery=` / `?water=`（浅海焦散、水位线、深水染色）与 `SeaWater.tsx`
  * 于 2026-10-11 随「删海」全部删除（用户 m05607）。 */
 
@@ -226,17 +238,75 @@ const EDGE_BLADES = 5
  * 里的三个 loader 一并删掉。 */
 
 
+function createTerrainGeometry(size: number, segments: number): THREE.PlaneGeometry {
+    const geometry = new THREE.PlaneGeometry(size, size, segments, segments)
+    const index = geometry.getIndex()
+    if (!index || !Number.isFinite(size) || size <= 0) return geometry
+
+    const half = size / 2
+    const { geomA, geomB } = groundFadeEdgeReport(half)
+    const invisibleAt = GROUND_FADE_ON ? Math.max(geomB, geomA + 1e-4) : half
+    if (!Number.isFinite(invisibleAt) || invisibleAt <= 0) return geometry
+
+    // Keep a full cell beyond the existing zero-opacity radius for fragment derivatives.
+    // The remaining cells retain their original vertices, triangle order and UVs.
+    const radius = invisibleAt + size / segments
+    const radiusSquared = radius * radius
+    const solidRadius = (GROUND_FADE_ON ? geomA : half * 0.78) - size / segments
+    const splitOpacity = (!GROUND_FADE_ON || !GROUND_FADE_TRANSPARENT) && Number.isFinite(solidRadius) && solidRadius > 0
+    const solidRadiusSquared = solidRadius * solidRadius
+    const positions = geometry.getAttribute('position')
+    const indices = index.array
+    const solidCells: number[] = []
+    let kept = 0
+    for (let cell = 0; cell < indices.length; cell += 6) {
+        // PlaneGeometry emits (a,b,d) and (b,c,d) per cell. a and c are opposite corners.
+        const a = indices[cell]
+        const c = indices[cell + 4]
+        const x0 = positions.getX(a), x1 = positions.getX(c)
+        const y0 = positions.getY(a), y1 = positions.getY(c)
+        const x = Math.max(0, Math.min(x0, x1), -Math.max(x0, x1))
+        const y = Math.max(0, Math.min(y0, y1), -Math.max(y0, y1))
+        if (x * x + y * y <= radiusSquared) {
+            const farX = Math.max(Math.abs(x0), Math.abs(x1))
+            const farY = Math.max(Math.abs(y0), Math.abs(y1))
+            if (splitOpacity && farX * farX + farY * farY <= solidRadiusSquared) {
+                for (let i = cell; i < cell + 6; i++) solidCells.push(indices[i])
+                continue
+            }
+            indices.copyWithin(kept, cell, cell + 6)
+            kept += 6
+        }
+    }
+    if (solidCells.length > 0) {
+        // A full cell of padding keeps the interior inside the constant-opacity band.
+        // Both groups retain their original vertices, UVs and per-cell triangle order.
+        const grouped = indices.slice(0, solidCells.length + kept)
+        grouped.set(indices.subarray(0, kept), solidCells.length)
+        grouped.set(solidCells)
+        geometry.setIndex(new THREE.BufferAttribute(grouped, 1))
+        geometry.addGroup(0, solidCells.length, 0)
+        geometry.addGroup(solidCells.length, kept, 1)
+    } else if (kept !== indices.length) {
+        geometry.setIndex(new THREE.BufferAttribute(indices.slice(0, kept), 1))
+    }
+    return geometry
+}
+
 export function Terrain({
     grassAreaSize = DEFAULT_GRASS_AREA_SIZE,
+    moonActive = true,
     cullCamera
 }: {
     grassAreaSize?: number
+    moonActive?: boolean
     cullCamera?: THREE.PerspectiveCamera
 }) {
-    const { camera: defaultCamera } = useThree()
+    const { camera: defaultCamera, gl } = useThree()
     const cameraToUse = cullCamera || defaultCamera
     
     const meshRef = useRef<THREE.Mesh>(null)
+    const moonTextures = useMemo(() => tslUniform(1).setName('terrainMoonTextures'), [])
 
     /* ═══ 第十轮 t6（用户：「边缘的草叶太稀疏，露地板了，用草叶盖住」）═══════════
      *
@@ -337,33 +407,24 @@ export function Terrain({
         return { segs: out, inBand, weightHere: Number(ringWeightCPU(d, { r0: segs[0]?.r0 ?? 0, r1: segs[0]?.r1 ?? 0, w }).toFixed(4)) }
     }
 
-    /* ★ 真实月壤贴图：异步加载，加载完再重建材质。
-       ⚠️ 必须在 `useMemo` 之外用 state —— TSL 的 `texture()` 要在**建 node graph 时**
-          就拿到贴图对象，没法事后塞进已经建好的图里。
-       加载失败就退回程序化颗粒（`maps = null`），不会白屏。 */
-    const [maps, setMaps] = useState<GroundMaps | null>(null)
+    // texture(baseNode, uv) 的多层采样都引用同一槽。跨区只换绑定，不再重建整块地形管线。
+    const slots = useMemo(createMoonSlots, [])
+    useEffect(() => () => slots.dispose(), [slots])
     useEffect(() => {
-        let alive = true
-        loadMoonRegolith()
-            .then((m) => { if (alive) setMaps(m) })
-            .catch((err) => console.warn('[terrain] 月壤贴图加载失败，退回程序化颗粒：', err))
-        return () => { alive = false }
-    }, [])
-
-    /* ★★ 第二张月壤贴图：Poly Haven `moon_meteor_01` —— **带迷你撞击坑**的月壤。
-       用户 m05344「月壤能不能再真实点？」。真实月面最好认的特征就是「大大小小的坑」，
-       而 `moon_dusted_01` 只有一片均匀的尘（三层同源 ⇒ 怎么叠都是同一种斑）。
-       把 `moon_meteor_01` 铺到 **31.5 m** 的宏观尺度上，它自带的迷你坑就变成
-       几米级的月面小坑，**零几何成本**（不动 `worldHeightCPU` ⇒ 没有 CPU/GPU 失配风险）。
-       加载失败只是少一层纹理，不白屏。 */
-    const [macro, setMacro] = useState<GroundMaps | null>(null)
-    useEffect(() => {
-        let alive = true
-        loadMoonMeteor()
-            .then((m) => { if (alive) setMacro(m) })
-            .catch((err) => console.warn('[terrain] 月面小坑贴图加载失败（只是少一层，不影响）：', err))
-        return () => { alive = false }
-    }, [])
+        if (!moonActive) return
+        const session = slots.begin()
+        loadMoonRegolith(gl).then(session.dust).catch(err => console.warn('[terrain] 月壤退回程序化颗粒', err))
+        if (MC_ON) loadMoonMeteor(gl).then(session.meteor).catch(err => console.warn('[terrain] 小坑纹理缺失', err))
+        const floor = MEADOW_ON ? new THREE.TextureLoader().load('/rail/meadow-floor.png', (tex: THREE.Texture) => {
+            tex.colorSpace = THREE.SRGBColorSpace
+            session.floor(tex)
+        }, undefined, (err: unknown) => console.warn('[terrain] 月夜草地退回蓝底', err)) : null
+        return () => {
+            session.close()
+            floor?.dispose()
+            releaseMoonMaps(gl)
+        }
+    }, [gl, moonActive, slots])
 
     /* 三张沙地贴图（干 / 湿 / 岸线碎石）于 2026-10-11 随「删海」删除（用户 m05607）。 */
     // TEMPDBG
@@ -391,6 +452,8 @@ export function Terrain({
         () => Math.max(64, Math.min(512, Math.round(grassAreaSize / 0.625))),
         [grassAreaSize],
     )
+    const geometry = useMemo(() => createTerrainGeometry(grassAreaSize, segments), [grassAreaSize, segments])
+    useEffect(() => () => geometry.dispose(), [geometry])
     
     /* ══════════════════════════════════════════════════════════════════════
      * ★★ 2026-10-20 task-9：地形的「跳格」必须落在**顶点格边**上。
@@ -432,6 +495,28 @@ export function Terrain({
         },
     })
 
+    useFrame(() => {
+        const mesh = meshRef.current
+        if (!mesh) return
+        const { x, z } = mesh.position
+        // Height changes only Y. The full horizontal square also covers the
+        // visible disc when its transparency or debug area settings change.
+        const radius = Math.abs(grassAreaSize) * Math.SQRT1_2 + 0.5
+        if (!slots.ready.value) {
+            moonTextures.value = 0
+            return
+        }
+        if (!Number.isFinite(radius) || Math.max(Math.abs(x), Math.abs(z)) > 100000) {
+            moonTextures.value = 1
+            return
+        }
+        const moon = REGION_BY_ID.moon
+        const crater = CRATERS[0]
+        const moonDistance = Math.hypot(tdiff(x, moon.cx), tdiffZ(z, moon.cz))
+        const craterDistance = Math.hypot(tdiff(x, crater.x), tdiffZ(z, crater.z))
+        moonTextures.value = moonDistance <= moon.r + radius || craterDistance <= crater.r * CF_OUT + radius ? 1 : 0
+    })
+
     /**
      * ⭐ UV 旋转 + 平移。**同一张贴图叠多层时，如果每层方向都一样，
      * 贴图里那些「有方向的」结构（`moon_dusted_01` 的 nor_gl 就带着一片方向性沙纹）
@@ -460,9 +545,8 @@ export function Terrain({
            地形面是按世界坐标求高的，所以这里求出来的就是**世界坐标、Y 朝上**的法线。 */
         const terrainNormal = getTerrainNormal(terrainHeight)
 
-        /* ★ 月面小撞击坑贴图层（用户 m05344）的开关：`?mc=0` 关掉，用来 A/B 出图。
-           `mc` 同时要求贴图加载成功（异步），所以是 state × 开关的与。 */
-        const mc = macro && MC_ON ? macro : null
+        const maps = slots.dust
+        const mc = MC_ON ? slots.meteor : null
 
         /* ★★ 地面必须受光 —— 这是「写实」的第一个硬条件。
            ⚠️ 原来是 `MeshBasicNodeMaterial`，**完全不受光**：地面是一片均匀的纯色，
@@ -499,31 +583,42 @@ export function Terrain({
         mat.roughness = 1.0
         mat.metalness = 0.0
 
+        if (MEADOW_ON) {
+            if (LAKE_ON) mat.fog = false // meadowOutputNode applies scene fog after the floor
+            const cut = GROUND_FADE_ON ? groundFadeEdgeReport(grassAreaSize*.5).cutR : grassAreaSize*.445
+            mat.outputNode = meadowOutputNode(slots.floor,cut)
+        }
+
         /* 地面配色按世界坐标分区：会场是红褐月沙，月球转灰蓝月壤，浅海转沙底。
            注意用**世界坐标**采样 —— 地形面跟着相机跳格，用局部坐标颜色会跟着跑。
            ★ 再乘一层「反照率颗粒」（`?grain=0` 可关）：纯色地面看起来像打磨过的塑料，
              月壤的细颗粒、沙底的波纹条带都靠它。只动着色，不动高度 ⇒ 道具不会浮。 */
         mat.colorNode = Fn(() => {
             const worldPos = modelWorldMatrix.mul(vec4(positionLocal, float(1.0))).xyz
-            const worldXZ = vec2(worldPos.x, worldPos.z)
+            // 扫描图只出现在远离接缝的月区；近地颗粒按母本取样。大地表的周期
+            // UV 仍传入未折回的 worldPos.xz，保留跨边界时的连续 mip 导数。
+            const worldXZ = localWorldNode(worldPos.xz).toVar()
             /* ★★ 2026-10-21 第四轮反馈 4b：「草地之外的地板也渲染了」。
                用户要 Minecraft 语义 ⇒ **渲染距离（`R_VIS = 40 m`）之外只留裸基底**：
                下面每一个「细节层」都乘 `renderFade`（40 m 内 = 1、45 m 外 = 0），
                而 `regionGroundColorNode` 的区域基色**不乘** —— 它就是那层裸基底。
                不接 `renderFade` 的三样：区域基色、地形高度、雾。 */
             const renderFade = renderFadeNode(length(worldPos.sub(cameraPosition)))
-            let base = regionGroundColorNode(worldXZ, uTerrainColor)
+            // Legacy ?gsoil=1 can already fill the stage texture budget. Keep its
+            // broad mineral colour, without an additional detail sampler.
+            const detailWeight = pbr ? null : 1
+            const base = regionGroundColorNode(worldPos.xz, uTerrainColor, SKIP_ZERO_TERRAIN_LAYERS, detailWeight).toVar()
             // 反照率颗粒用「远淡出」（140 m）而不是法线那条（60 m）：
             // mottle 是 1.8 m 尺度，远处不会闪，正好用来填草场外那一圈秃地。
             /* ⚠️ 4b：`grainFadeNode` 的 20→140 m 缓坡本来就是为了「填 40~80 m 的秃地」，
                而那正是用户这次要求**去掉**的东西 ⇒ 现在再乘一道 `renderFade`，
                40 m 外颗粒归零；`grainFadeNode` 保留只为让边界不出现硬缝。 */
-            const fade = grainFadeNode(length(worldPos.sub(cameraPosition)))
-            const grain = mix(
-                float(1.0),
-                groundGrainNode(worldXZ),
-                fade.mul(float(GRAIN_ON)).mul(renderFade),
-            )
+            const grainWeight = grainFadeNode(length(worldPos.sub(cameraPosition)))
+                .mul(float(GRAIN_ON)).mul(renderFade).mul(baseDetailWeightNode(worldXZ)).toConst()
+            const grain = float(1.0).toVar()
+            If(grainWeight.notEqual(0), () => {
+                grain.assign(mix(float(1.0), groundGrainNode(worldXZ), grainWeight))
+            })
             /* 浅海的水下焦散 / 沙滩干湿沙 / 深水染色三块于 2026-10-11 随「删海」全部删除
                （用户 m05607）。它们的开关 `?caustic= ?watery= ?sand= ?sandb= ?water=` 一并作废。 */
             /* ★★ 真实月壤贴图（Poly Haven `moon_dusted_01`，CC0 真实月壤扫描）。
@@ -531,83 +626,85 @@ export function Terrain({
                变化量，乘在区域底色上，整体明暗仍然由区域底色决定。
                两层平铺（2.6 m 与 11.2 m，比例取无理数 4.31）打散重复感。
                按月球权重淡入 ⇒ **会场与浅海一点不受影响**（零回归的硬要求）。 */
-            let rock: any = vec3(1.0)
+            const rock = vec3(1.0).toVar()
             if (maps) {
-                /* ★★★ 三层平铺（13.7 m / 59 m / 237 m，比例取无理数打散重复感）。
-                   ⚠️ 原来只有 2.6 m 与 11.2 m 两层 —— 2K 贴图铺在 2.6 m 上，
-                   一个纹素只有 1.3 mm，10 米外就是**亚像素**，整片地糊成
-                   「电视雪花」，读不出任何结构（`V4_moon_close.png` 就是这么来的）。
-                   现在最粗那层 237 m 给出大尺度色斑、把「一片均匀灰」打散，
-                   最细那层 13.7 m 仍然看得见扫描本身的颗粒。 */
-                const A = float(13.7)
-                /* ⚠️ 三层**各转一个角度**（0° / 47.3° / −18.7°）见 `rotUV` 的说明：
-                   不转的话三层方向一致 ⇒ 木纹。 */
-                const l0 = texture(maps.albedo, rotUV(worldXZ.div(A), 0, [0, 0]))
-                const l1 = texture(
-                    maps.albedo,
-                    rotUV(worldXZ.div(A.mul(float(4.31))), 47.3, [0.37, 0.19]),
-                )
-                const l2 = texture(
-                    maps.albedo,
-                    rotUV(worldXZ.div(A.mul(float(17.3))), -18.7, [0.11, 0.73]),
-                )
-                const avg = (() => {
-                    /* ★★★ 第四层：`moon_meteor_01` 的**小撞击坑**，铺 31.5 m（= A × 2.3）。
-                       它和前三层不是同一张图 —— 前三层都是 `moon_dusted_01`（一片均匀的尘），
-                       这一层自带迷你撞击坑，铺到 31.5 m 就变成几米级的月面小坑。
-                       四个权重的和必须恰好是 1，否则 `variation` 的均值会偏离 1，
-                       整片月面会整体变亮或变暗（`variation` 的物理含义就是「均值 = 1 的斑驳」）。 */
-                    let a2: any = l0.rgb.mul(float(mc ? 0.42 : 0.50))
-                        .add(l1.rgb.mul(float(mc ? 0.24 : 0.30)))
-                        .add(l2.rgb.mul(float(mc ? 0.16 : 0.20)))
-                    if (mc) {
-                        const l3 = texture(
-                            mc.albedo,
-                            rotUV(worldXZ.div(A.mul(float(2.3))), -61.4, [0.53, 0.29]),
-                        )
-                        a2 = a2.add(l3.rgb.mul(float(0.18)))
+                If(moonTextures.greaterThan(0), () => {
+                    /* ★★★ 三层平铺（13.7 m / 59 m / 237 m，比例取无理数打散重复感）。
+                       ⚠️ 原来只有 2.6 m 与 11.2 m 两层 —— 2K 贴图铺在 2.6 m 上，
+                       一个纹素只有 1.3 mm，10 米外就是**亚像素**，整片地糊成
+                       「电视雪花」，读不出任何结构（`V4_moon_close.png` 就是这么来的）。
+                       现在最粗那层 237 m 给出大尺度色斑、把「一片均匀灰」打散，
+                       最细那层 13.7 m 仍然看得见扫描本身的颗粒。 */
+                    const A = float(13.7)
+                    /* ⚠️ 三层**各转一个角度**（0° / 47.3° / −18.7°）见 `rotUV` 的说明：
+                       不转的话三层方向一致 ⇒ 木纹。 */
+                    const l0 = texture(maps.albedo, rotUV(worldXZ.div(A), 0, [0, 0]))
+                    const l1 = texture(
+                        maps.albedo,
+                        rotUV(worldXZ.div(A.mul(float(4.31))), 47.3, [0.37, 0.19]),
+                    )
+                    const l2 = texture(
+                        maps.albedo,
+                        rotUV(worldXZ.div(A.mul(float(17.3))), -18.7, [0.11, 0.73]),
+                    )
+                    const avg = (() => {
+                        /* ★★★ 第四层：`moon_meteor_01` 的**小撞击坑**，铺 31.5 m（= A × 2.3）。
+                           它和前三层不是同一张图 —— 前三层都是 `moon_dusted_01`（一片均匀的尘），
+                           这一层自带迷你撞击坑，铺到 31.5 m 就变成几米级的月面小坑。
+                           四个权重的和必须恰好是 1，否则 `variation` 的均值会偏离 1，
+                           整片月面会整体变亮或变暗（`variation` 的物理含义就是「均值 = 1 的斑驳」）。 */
+                        let a2: any = l0.rgb.mul(float(mc ? 0.42 : 0.50))
+                            .add(l1.rgb.mul(float(mc ? 0.24 : 0.30)))
+                            .add(l2.rgb.mul(float(mc ? 0.16 : 0.20)))
+                        if (mc) {
+                            const l3 = texture(
+                                mc.albedo,
+                                rotUV(worldXZ.div(A.mul(float(2.3))), -61.4, [0.53, 0.29]),
+                            )
+                            a2 = a2.add(l3.rgb.mul(float(0.18)))
+                        }
+                        return a2
+                    })()
+                    const variation = avg.div(vec3(maps.mean[0], maps.mean[1], maps.mean[2]))
+                    const wMoon = moonShadeWeightNode(worldXZ)
+                    /* 4b：月壤扫描贴图同样属于「渲染距离内的细节」，40 m 外归零（裸基底＝区域基色）。 */
+                    rock.assign(mix(vec3(1.0), variation, wMoon.mul(float(M_DETAIL)).mul(renderFade)))
+                    /* ══ t6 接线①（反照率）：坑内 / 坑外两套真实 PBR 材料 ══════════════
+                       位置刻意放在老四层 `rock` **之后**、mare 斑块**之前**：
+                         · 老四层已按 `moon_dusted_01` 的逐通道均值归一化（只保留斑驳、
+                           不改整体明暗）⇒ 新层再乘上去不会把整体亮度推离标定值；
+                         · mare 斑块是「月海/月陆」的大尺度明暗，属于**更大一层**，
+                           必须压在新材料之上（它是这颗月球的「图案」，不该被材料盖掉）。
+                       ⚠️ 40 m 语义：`groundAlbedoFactor()` **内部不乘** renderFade，
+                          这里把 `wMoon.mul(M_DETAIL).mul(renderFade)` 原样重复一遍 ——
+                          与上一行 `rock` 的淡出因子**逐项相同**，所以 40 m 外新老材料
+                          同时归零，裸基底（`regionGroundColorNode` 的区域基色）一点不变。 */
+                    if (pbr && GROUND_SOIL_ON) {
+                        const soil = groundAlbedoFactor(worldXZ, pbr, wMoon)
+                        rock.mulAssign(mix(vec3(1.0), vec3(soil), wMoon.mul(float(M_DETAIL)).mul(renderFade)))
                     }
-                    return a2
-                })()
-                const variation = avg.div(vec3(maps.mean[0], maps.mean[1], maps.mean[2]))
-                const wMoon = moonShadeWeightNode(worldXZ)
-                /* 4b：月壤扫描贴图同样属于「渲染距离内的细节」，40 m 外归零（裸基底＝区域基色）。 */
-                rock = mix(vec3(1.0), variation, wMoon.mul(float(M_DETAIL)).mul(renderFade))
-                /* ══ t6 接线①（反照率）：坑内 / 坑外两套真实 PBR 材料 ══════════════
-                   位置刻意放在老四层 `rock` **之后**、mare 斑块**之前**：
-                     · 老四层已按 `moon_dusted_01` 的逐通道均值归一化（只保留斑驳、
-                       不改整体明暗）⇒ 新层再乘上去不会把整体亮度推离标定值；
-                     · mare 斑块是「月海/月陆」的大尺度明暗，属于**更大一层**，
-                       必须压在新材料之上（它是这颗月球的「图案」，不该被材料盖掉）。
-                   ⚠️ 40 m 语义：`groundAlbedoFactor()` **内部不乘** renderFade，
-                      这里把 `wMoon.mul(M_DETAIL).mul(renderFade)` 原样重复一遍 ——
-                      与上一行 `rock` 的淡出因子**逐项相同**，所以 40 m 外新老材料
-                      同时归零，裸基底（`regionGroundColorNode` 的区域基色）一点不变。 */
-                if (pbr && GROUND_SOIL_ON) {
-                    const soil = groundAlbedoFactor(worldXZ, pbr, wMoon)
-                    rock = rock.mul(mix(vec3(1.0), vec3(soil), wMoon.mul(float(M_DETAIL)).mul(renderFade)))
-                }
-                /* ★★★ 月海/月陆斑块（见文件上方 `MARE_ON` 那段）：
-                   在**已经归一化的 `rock` 上再乘一层大尺度明暗**，所以不会跟贴图打架。 */
-                if (MARE_ON) {
-                    const mp = vec3(worldXZ.x, float(0.0), worldXZ.y).div(float(MARE_SCALE))
-                    const n1 = mx_noise_float(mp, float(1.0))
-                    const n2 = mx_noise_float(
-                        mp.mul(float(2.7)).add(vec3(13.1, 4.3, 0.0)),
-                        float(1.0),
-                    )
-                    const mareN = n1.mul(float(0.70)).add(n2.mul(float(0.30)))
-                    /* 阈值不对称：月海比月陆少见（真实月球约 1:4），所以窗口往亮侧偏。 */
-                    const highland = smoothstep(float(-0.30), float(0.18), mareN)
-                    const mareTint = mix(
-                        /* 月海：暗，且偏冷偏蓝（富钛玄武岩） */
-                        vec3(MARE_DARK, MARE_DARK * 0.97, MARE_DARK * 1.07),
-                        /* 月陆：亮，略偏暖（斜长岩） */
-                        vec3(MARE_LIGHT, MARE_LIGHT * 1.01, MARE_LIGHT * 0.93),
-                        highland,
-                    )
-                    rock = rock.mul(mix(vec3(1.0), mareTint, wMoon.mul(renderFade)))
-                }
+                    /* ★★★ 月海/月陆斑块（见文件上方 `MARE_ON` 那段）：
+                       在**已经归一化的 `rock` 上再乘一层大尺度明暗**，所以不会跟贴图打架。 */
+                    if (MARE_ON) {
+                        const mp = vec3(worldXZ.x, float(0.0), worldXZ.y).div(float(MARE_SCALE))
+                        const n1 = mx_noise_float(mp, float(1.0))
+                        const n2 = mx_noise_float(
+                            mp.mul(float(2.7)).add(vec3(13.1, 4.3, 0.0)),
+                            float(1.0),
+                        )
+                        const mareN = n1.mul(float(0.70)).add(n2.mul(float(0.30)))
+                        /* 阈值不对称：月海比月陆少见（真实月球约 1:4），所以窗口往亮侧偏。 */
+                        const highland = smoothstep(float(-0.30), float(0.18), mareN)
+                        const mareTint = mix(
+                            /* 月海：暗，且偏冷偏蓝（富钛玄武岩） */
+                            vec3(MARE_DARK, MARE_DARK * 0.97, MARE_DARK * 1.07),
+                            /* 月陆：亮，略偏暖（斜长岩） */
+                            vec3(MARE_LIGHT, MARE_LIGHT * 1.01, MARE_LIGHT * 0.93),
+                            highland,
+                        )
+                        rock.mulAssign(mix(vec3(1.0), mareTint, wMoon.mul(renderFade)))
+                    }
+                })
             }
             /* 沙滩（干/湿/碎石三层）与「深水变蓝」染色于 2026-10-11 随「删海」全部删除
                （用户 m05607）。连同 `?sand= ?sandb= ?water= ?watery=` 四个 URL 开关。
@@ -628,47 +725,49 @@ export function Terrain({
                 /* ⚠️ 临时探针（t6 定位「坑底被漂成纯白」用，出图后必须删）：
                    `?grainprobe=k` 时把整段土纹按 (1-k) 回落 + k 强制 k。 */
                 const GP = QNUM('grainprobe', -1)!
-                /* 三层平铺（0.9 m / 3 m / 11 m）：贴图是 2K 扫描，铺得越大一个纹素越小，
-                   10 m 外就落到亚像素、mipmap 直接抹平；但铺得越小，远处会退化成高频噪点。
-                   所以近处 0.9 m（看得清的土粒/碎屑，5 m 内有效）、中景 3 m（土色斑块）、
-                   远景 11 m（大块干湿深浅）。 */
-                const sA = texture(maps.albedo, rotUV(worldXZ.div(float(0.9)), 21.7, [0.11, 0.83]))
-                const sB = texture(maps.albedo, rotUV(worldXZ.div(float(3.0)), 47.3, [0.53, 0.29]))
-                const sC = texture(maps.albedo, rotUV(worldXZ.div(float(11.0)), 71.9, [0.77, 0.61]))
-                const LUMA = vec3(0.2126, 0.7152, 0.0722)
-                /* 权重比 0.4 : 0.9 : 1.2（归一后 0.16 / 0.36 / 0.48）：细层只给颗粒感，
-                   明暗层次主要由 3 m 与 11 m 两层给 ⇒ 地面是「大片明暗 + 细颗粒」，
-                   而不是满屏等大的噪点（lead 2026-10-20 复审意见 2）。 */
-                const lumS = dot(sA.rgb, LUMA)
-                    .mul(float(0.16))
-                    .add(dot(sB.rgb, LUMA).mul(float(0.36)))
-                    .add(dot(sC.rgb, LUMA).mul(float(0.48)))
-                /* ⚠️ `maps.mean` 是 **sRGB 字节均值**（0~1），而 `texture()` 取样返回的是
-                   **线性**值（同一张 0.47 的 sRGB 灰在线性里约 0.19）。两者直接比会让
-                   `dev` 系统性偏 -0.6，整片地面被压暗 ~22%（实测 ON 33/35/43 vs OFF
-                   43/50/66）。所以先把均值 luma 反 gamma 到线性再比。 */
-                const s2l = (v: number): number =>
-                    v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
-                const mL = float(
-                    0.2126 * s2l(maps.mean[0]) +
-                        0.7152 * s2l(maps.mean[1]) +
-                        0.0722 * s2l(maps.mean[2]),
-                )
-                const dev = clamp(lumS.sub(mL).div(mL), float(-1.0), float(1.0))
-                /* 4b：坑底月壤的三档扫描贴图也是「渲染距离内的细节」⇒ 40 m 外归零，
-                   坑底远处只剩 `regionGroundColorNode` 的暗蓝基色。 */
-                const cf = craterFloorWeightNode(worldXZ).mul(renderFade)
-                /* ① 乘法层：三通道乘同一个系数 ⇒ 色相（暗蓝）严格不变，只出「土色深浅」。
-                   ⚠️ 别按通道给不同系数（0.92/1.0/1.12）：kS 为负时蓝通道塌得比红快，
-                   整片地面会从暗蓝翻成土黄褐（实测 meanRGB 从 50/58/74 掉到 45/43/35）。
-                   乘子钳到 [0.35, 2.2]，避免暗纹素把地面压成黑块。 */
-                base = base.mul(clamp(float(1.0).add(dev.mul(cf).mul(float(2.80))), float(0.35), float(2.2)))
-                /* ② 加性层：夜景里地面本身很暗（发光点 ≈ 30/255），纯乘法只有 ±6 级、易被
-                   夜色吃掉；实测 `?cratergrain=0` 与 ON 的肉眼差几乎为零。
-                   所以再叠一层**符号跟随 dev** 的冷色偏置：亮斑加、暗斑减、均值 ≈ 0
-                   （整体亮度不掉），幅度 (0.030/0.040/0.055) 线性 ≈ 显示 ±6/±8/±11 级。 */
-                base = base.add(vec3(float(0.060), float(0.078), float(0.085)).mul(dev).mul(cf))
-                if (GP >= 0) base = mix(base, vec3(float(GP)), float(0.35))
+                If(moonTextures.greaterThan(0), () => {
+                    /* 三层平铺（0.9 m / 3 m / 11 m）：贴图是 2K 扫描，铺得越大一个纹素越小，
+                       10 m 外就落到亚像素、mipmap 直接抹平；但铺得越小，远处会退化成高频噪点。
+                       所以近处 0.9 m（看得清的土粒/碎屑，5 m 内有效）、中景 3 m（土色斑块）、
+                       远景 11 m（大块干湿深浅）。 */
+                    const sA = texture(maps.albedo, rotUV(worldXZ.div(float(0.9)), 21.7, [0.11, 0.83]))
+                    const sB = texture(maps.albedo, rotUV(worldXZ.div(float(3.0)), 47.3, [0.53, 0.29]))
+                    const sC = texture(maps.albedo, rotUV(worldXZ.div(float(11.0)), 71.9, [0.77, 0.61]))
+                    const LUMA = vec3(0.2126, 0.7152, 0.0722)
+                    /* 权重比 0.4 : 0.9 : 1.2（归一后 0.16 / 0.36 / 0.48）：细层只给颗粒感，
+                       明暗层次主要由 3 m 与 11 m 两层给 ⇒ 地面是「大片明暗 + 细颗粒」，
+                       而不是满屏等大的噪点（lead 2026-10-20 复审意见 2）。 */
+                    const lumS = dot(sA.rgb, LUMA)
+                        .mul(float(0.16))
+                        .add(dot(sB.rgb, LUMA).mul(float(0.36)))
+                        .add(dot(sC.rgb, LUMA).mul(float(0.48)))
+                    /* ⚠️ `maps.mean` 是 **sRGB 字节均值**（0~1），而 `texture()` 取样返回的是
+                       **线性**值（同一张 0.47 的 sRGB 灰在线性里约 0.19）。两者直接比会让
+                       `dev` 系统性偏 -0.6，整片地面被压暗 ~22%（实测 ON 33/35/43 vs OFF
+                       43/50/66）。所以先把均值 luma 反 gamma 到线性再比。 */
+                    const s2l = (v: number): number =>
+                        v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+                    const mL = float(
+                        0.2126 * s2l(maps.mean[0]) +
+                            0.7152 * s2l(maps.mean[1]) +
+                            0.0722 * s2l(maps.mean[2]),
+                    )
+                    const dev = clamp(lumS.sub(mL).div(mL), float(-1.0), float(1.0))
+                    /* 4b：坑底月壤的三档扫描贴图也是「渲染距离内的细节」⇒ 40 m 外归零，
+                       坑底远处只剩 `regionGroundColorNode` 的暗蓝基色。 */
+                    const cf = craterFloorWeightNode(worldXZ).mul(renderFade)
+                    /* ① 乘法层：三通道乘同一个系数 ⇒ 色相（暗蓝）严格不变，只出「土色深浅」。
+                       ⚠️ 别按通道给不同系数（0.92/1.0/1.12）：kS 为负时蓝通道塌得比红快，
+                       整片地面会从暗蓝翻成土黄褐（实测 meanRGB 从 50/58/74 掉到 45/43/35）。
+                       乘子钳到 [0.35, 2.2]，避免暗纹素把地面压成黑块。 */
+                    base.mulAssign(clamp(float(1.0).add(dev.mul(cf).mul(float(2.80))), float(0.35), float(2.2)))
+                    /* ② 加性层：夜景里地面本身很暗（发光点 ≈ 30/255），纯乘法只有 ±6 级、易被
+                       夜色吃掉；实测 `?cratergrain=0` 与 ON 的肉眼差几乎为零。
+                       所以再叠一层**符号跟随 dev** 的冷色偏置：亮斑加、暗斑减、均值 ≈ 0
+                       （整体亮度不掉），幅度 (0.030/0.040/0.055) 线性 ≈ 显示 ±6/±8/±11 级。 */
+                    base.addAssign(vec3(float(0.060), float(0.078), float(0.085)).mul(dev).mul(cf))
+                })
+                if (GP >= 0) base.assign(mix(base, vec3(float(GP)), float(0.35)))
             }
             const rgb = base.mul(grain).mul(rock)
             /* ★★ 真空夜（月球区的夜）：星光 + 地球反照下的配色。
@@ -706,8 +805,7 @@ export function Terrain({
                分辨不出）。渲染管线末端才是「屏幕上看到的亮度」。
                `?craterpatch=0` 逐位回到第九轮之前的观感。
                色相不变：三通道乘同一个标量。 */
-            const shadedP = CRATER_PATCH_ON
-                ? mix(
+            const patchColor = (weight: any) => mix(
                       shaded,
                       shaded.mul(
                           clamp(
@@ -734,9 +832,16 @@ export function Terrain({
                               float(CRATER_PATCH_HI),
                           ),
                       ),
-                      craterBlueWeightNode(worldXZ),
+                      weight,
                   )
-                : shaded
+            let shadedP = shaded
+            if (CRATER_PATCH_ON) {
+                const weight = craterBlueWeightNode(worldXZ)
+                shadedP = SKIP_ZERO_TERRAIN_LAYERS ? shaded.toVar() : patchColor(weight)
+                if (SKIP_ZERO_TERRAIN_LAYERS) {
+                    If(weight.notEqual(0), () => { shadedP.assign(patchColor(weight)) })
+                }
+            }
             if (QNUM('terrprobe', 0) === 1) { (globalThis as any).__tp1 = (globalThis as any).__tp1 ? (globalThis as any).__tp1 + 1 : 1 }
             if (QNUM('terrprobe', 0) === 1) return vec4(vec3(0.0, 8.0, 0.0), float(1.0))
             /* t3 (round-3 feedback 4): the bright far floor. MUST be applied to the
@@ -750,7 +855,9 @@ export function Terrain({
                no fog) is pushed onto the real horizon color
                (see GMOON_SKY above for why the coefficient is 1.0). */
             const camDist = length(worldPos.sub(cameraPosition))
-            const gfade = groundFadeNode(camDist)
+            // 俯看月湖时相机高度本身就能超过 53m；近盘不应先变成白天际线再与远盘硬切。
+            const landFade = groundFadeNode(camDist).mul(coastLandMaskNode(worldXZ))
+            const gfade = LAKE_ON ? landFade.mul(lakeGroundFadeMaskNode(worldXZ)) : landFade
             /* 目标色（三个区域各接各的雾）：
                  · 会场 / 森林：跟自己的 `fog.color`（`sky.fogColor` → `FOREST_FOG_COLOR`）
                    对齐，也就是跟 `WorldController` 每帧写进 `fog.color` 的是同一条插值；
@@ -798,40 +905,48 @@ export function Terrain({
                   ).mul(float(GROUND_FADE_WARM))
                 : float(0.0)
             const withGfade = (c: any) => {
-                if (!GROUND_FADE_ON) return c
+                // With the wide mesh in place scene fog covers both draws. Painting
+                // only the inner disk with sky colour at altitude exposes its cutoff.
+                if (RAIL_ON || !GROUND_FADE_ON) return c
                 /* 暖色目标：原色 × 暖色保持系数（只乘不加大，色相留在红褐一侧）。 */
                 const warmT = mix(gfadeTarget2, c.mul(float(GROUND_FADE_WARM_GAIN)), gfadeWarm)
                 return mix(c, warmT, gfade)
             }
             if (!MOON_LS_ON) return vec4(withGfade(shadedP), float(1.0))
-            const Lv = cameraViewMatrix.transformDirection(uSunDir).normalize()
-            const Vv = cameraViewMatrix.transformDirection(cameraPosition.sub(worldPos)).normalize()
-            const mu0 = dot(vNormal, Lv).max(float(0.0))
-            const mu = dot(vNormal, Vv).max(float(0.0))
-            // 分母下限 0.05：μ0→0（背光面）时 Lambert 也是 0，乘积仍是 0，不会炸。
-            // 再给 ls 一个上限（`?lscap=`）：掠射视角 μ→0 时 1/(μ0+μ) 会到 10 以上，
-            // 那是 LS 的**物理性质**（月面整盘均匀发亮），但我们的曝光是按 Lambert 标定的，
-            // 所以必须留个兜底，否则低太阳下整片爆白。
-            const ls = float(1.0).div(mu0.add(mu).max(float(0.05))).min(float(MOON_LS_CAP))
-            // 冲日增亮：相位角越小越亮（`dot(L,V)` 越接近 1）。真实月球满月比上弦月亮约 2 倍。
-            const surge = float(1.0).add(
-                dot(Lv, Vv).max(float(0.0)).pow(float(8.0)).mul(float(MOON_SURGE)),
-            )
-            const brdf = ls.mul(float(MOON_LS_GAIN)).mul(surge)
-            /* 只乘在**月球权重**上：`mix(1, brdf, wMoon)` ⇒ 会场与浅海逐字不变。 */
-            return vec4(withGfade(shadedP.mul(mix(vec3(1.0), vec3(brdf), wMoon))), float(1.0))
+            const lunarLight = () => {
+                const Lv = cameraViewMatrix.transformDirection(uSunDir).normalize()
+                const Vv = cameraViewMatrix.transformDirection(cameraPosition.sub(worldPos)).normalize()
+                const mu0 = dot(vNormal, Lv).max(float(0.0))
+                const mu = dot(vNormal, Vv).max(float(0.0))
+                // 分母下限 0.05：μ0→0（背光面）时 Lambert 也是 0，乘积仍是 0，不会炸。
+                // 再给 ls 一个上限（`?lscap=`）：掠射视角 μ→0 时 1/(μ0+μ) 会到 10 以上，
+                // 那是 LS 的**物理性质**（月面整盘均匀发亮），但我们的曝光是按 Lambert 标定的，
+                // 所以必须留个兜底，否则低太阳下整片爆白。
+                const ls = float(1.0).div(mu0.add(mu).max(float(0.05))).min(float(MOON_LS_CAP))
+                // 冲日增亮：相位角越小越亮（`dot(L,V)` 越接近 1）。真实月球满月比上弦月亮约 2 倍。
+                const surge = float(1.0).add(
+                    dot(Lv, Vv).max(float(0.0)).pow(float(8.0)).mul(float(MOON_SURGE)),
+                )
+                const brdf = ls.mul(float(MOON_LS_GAIN)).mul(surge)
+                /* 只乘在**月球权重**上：`mix(1, brdf, wMoon)` ⇒ 会场与浅海逐字不变。 */
+                return shadedP.mul(mix(vec3(1.0), vec3(brdf), wMoon))
+            }
+            const lit = SKIP_ZERO_TERRAIN_LAYERS ? shadedP.toVar() : lunarLight()
+            if (SKIP_ZERO_TERRAIN_LAYERS) {
+                If(wMoon.notEqual(0), () => { lit.assign(lunarLight()) })
+            }
+            return vec4(withGfade(lit), float(1.0))
         })()
 
-        /* 顶点阶段：位移 + 法线一起算。
-           法线每个顶点要多求 3 次高度（6 个环形山 × 3 次差分），
+        /* 顶点阶段：位移 + 法线一起算。法线复用中心高度，只另采样两个邻点，
            放到顶点阶段（240 m 地面 = 384×384 ≈ 15 万顶点）比逐像素便宜得多。 */
         mat.positionNode = Fn(() => {
             const localPos = positionLocal
             const worldPos = modelWorldMatrix.mul(vec4(localPos, float(1.0))).xyz
-            const h = terrainHeight(worldPos.xz)
+            const h = terrainHeight(worldPos.xz).toConst()
             /* 世界坐标法线 → 观察空间。`normalNode` 这一路（`setupNormal()`）要的就是观察空间法线，
                与 three 自己那句 `normalView.transformDirection(cameraViewMatrix)` 是同一个变换。 */
-            vNormal.assign(terrainNormal(worldPos.xz).transformDirection(cameraViewMatrix))
+            vNormal.assign(terrainNormal(worldPos.xz, h).transformDirection(cameraViewMatrix))
             const displacedPos = vec3(localPos.x, localPos.y, localPos.z.add(h))
             return vec4(displacedPos, float(1.0))
         })()
@@ -843,14 +958,20 @@ export function Terrain({
            距离淡出写在里面：20 m 内满、60 m 外归零，否则远处会糊成一片电视雪花。 */
         mat.normalNode = Fn(() => {
             const worldPos = modelWorldMatrix.mul(vec4(positionLocal, float(1.0))).xyz
-            const worldXZ = vec2(worldPos.x, worldPos.z)
+            const worldXZ = localWorldNode(worldPos.xz).toVar()
             /* 4b：法线扰动同样只属于「渲染距离内」。40 m 外地面读作平基底 ⇒
                微观起伏与真实法线贴图都要退化成常量，否则远处地面依然是「有颗粒的地板」。 */
             const renderFade = renderFadeNode(length(worldPos.sub(cameraPosition)))
             const fade = detailFadeNode(length(worldPos.sub(cameraPosition)))
             const strength = detailStrengthNode(worldXZ).mul(fade).mul(renderFade).mul(float(DETAIL_ON))
-            const perturb = detailPerturbNode(worldXZ, strength)
-            let n: any = vNormal.add(cameraViewMatrix.transformDirection(perturb))
+                .mul(baseDetailWeightNode(worldXZ)).toConst()
+            const detailNormal = vNormal.toVar()
+            // Skips the noise samples when the existing fade gives them zero weight.
+            If(strength.notEqual(0), () => {
+                const perturb = detailPerturbNode(worldXZ, strength)
+                detailNormal.addAssign(cameraViewMatrix.transformDirection(perturb))
+            })
+            let n: any = detailNormal
             /* ⚠️ 第二十六轮 T1-I4 修：`wMoon` 原声明在下面 `if (maps) { … }` **块内**
              *  （原 `:899`），但 `if (pbr && GROUND_SOIL_ON) { … }` 那个**另一个**块
              *  也要用它（原 `:916 .mul(wMoon)`）⇒ 越界，`ReferenceError: wMoon is not defined`。
@@ -864,7 +985,7 @@ export function Terrain({
                三张 nor_gl 的 R/G 通道均值都精确 ≈ 0.500 ⇒ 分布已居中，直接 `tex*2-1`
                归一化即可，不需要整体重映射（要加凹凸感只调 `?mnormal=`）。
                按月球权重淡入 ⇒ 会场零影响。 */
-            if (maps) {
+            const scannedMoonNormal = (maps: typeof slots.dust) => {
                 /* ★★★ 三层法线（2.9 m / 17.7 m / 84 m），每层转一个不同角度。
                    单层法线只在一个距离段有效：太细则远处闪成噪点，太粗则近处是一块塑料。
                    三层叠起来才能「近处有颗粒、中景有起伏、远处有明暗」。 */
@@ -904,12 +1025,22 @@ export function Terrain({
                     nxyz = nxyz.add(tMac.mul(float(2.0)).sub(float(1.0)).mul(float(0.18)))
                 }
                 /* `wMoon` 已提到 `if (maps)` 外面（见上方注释），这里不再重复声明。 */
-                const worldPerturb = vec3(nxyz.x, float(0), nxyz.y)
+                return vec3(nxyz.x, float(0), nxyz.y)
                     .mul(float(M_NORMAL_STRENGTH))
                     .mul(wMoon)
                     /* 4b：真实法线贴图在渲染距离外归零 —— 裸基底是平的。 */
                     .mul(renderFade)
-                n = n.add(cameraViewMatrix.transformDirection(worldPerturb))
+            }
+            if (maps) {
+                const worldPerturb = SKIP_ZERO_TERRAIN_LAYERS ? vec3(0).toVar() : scannedMoonNormal(maps)
+                // The uniform covers the entire terrain draw, including neighboring samples used for mip selection.
+                if (SKIP_ZERO_TERRAIN_LAYERS) {
+                    If(moonTextures.greaterThan(0), () => { worldPerturb.assign(scannedMoonNormal(maps)) })
+                }
+                // This is a weighted offset, not a direction. transformDirection
+                // normalizes even the zero offset outside the moon region, which
+                // can light up the entire near disc. Normalize only the sum below.
+                n = n.add(cameraViewMatrix.mul(vec4(worldPerturb, 0)).xyz)
             }
             /* ══ t6 接线②（法线）：坑内松软月壤 / 坑外月海玄武岩两套起伏 ══════════
                · 坑内：`moon_macro_01` @3.0 m（颗粒）+ `moon_flat_macro_01` @7.0 m（起伏）
@@ -923,6 +1054,12 @@ export function Terrain({
                     .mul(wMoon)
                     .mul(renderFade)
                 n = n.add(cameraViewMatrix.transformDirection(soilN))
+            }
+            // Match the wide mesh lighting before overlap, without using camera altitude.
+            if (RAIL_ON) {
+                const cut = GROUND_FADE_ON ? groundFadeEdgeReport(grassAreaSize * .5).cutR : grassAreaSize * .445
+                const blend = smoothstep(cut * .6, cut * .92, length(positionLocal.xy))
+                return mix(n.normalize(), normalFlat, blend).normalize()
             }
             return n.normalize()
         })()
@@ -945,7 +1082,7 @@ export function Terrain({
         if (pbr && GROUND_SOIL_ON && GROUND_ROUGH_ENABLED) {
             mat.roughnessNode = Fn(() => {
                 const worldPos = modelWorldMatrix.mul(vec4(positionLocal, float(1.0))).xyz
-                const worldXZ = vec2(worldPos.x, worldPos.z)
+                const worldXZ = localWorldNode(worldPos.xz)
                 const wMoon = moonShadeWeightNode(worldXZ)
                 const r = groundRoughValue(worldXZ, pbr)
                 /* ⚠️ 第二十六轮 T1-I4 修：原来是 `max(wMoon, float(1e-4))`，
@@ -986,7 +1123,16 @@ export function Terrain({
         })()
 
         return mat
-    }, [maps, macro, pbr])
+    }, [grassAreaSize, slots, pbr, moonTextures])
+
+    const materials = useMemo(() => {
+        if (!geometry.groups.length) return material
+        return [solidTerrainMaterial(material), material]
+    }, [geometry, material])
+    useEffect(() => () => material.dispose(), [material])
+    useEffect(() => () => {
+        if (Array.isArray(materials)) materials[0].dispose()
+    }, [materials])
 
     /* ★★ t21：40 m 退化（`?rvis`）的**确定性探针** `window.__vis(r)` ★★
        为什么不再用像素 A/B：这台场景三处都不满足（机位没分辨力 / 月面离开会场后
@@ -1081,7 +1227,7 @@ export function Terrain({
      *
      * 抖动：`smoothstep` 噪声做**高度抖动**（0.3~1.0 倍），而不是改密度 ——
      *   密度一旦是常数，远处看起来就是一块地毯；高矮不一才像草。 */
-    /* 颜色/叶形参数：直接复用草材质那一份（`useGrassUniforms`），       
+    /* 颜色/叶形参数：直接复用草材质那一份（`useGrassUniforms`），
        保证「盖地板用的草」和「真草」同色，不会出现两种绿。 */
     const grassUniforms = useGrassUniforms()
 
@@ -1222,10 +1368,8 @@ export function Terrain({
        提前关掉，于是报 `Missing semicolon`（同一个坑本轮踩了两次，判据见 AGENT.md 坑 38）。 */
     return (
         <>
-            {/* High segment count is needed for smooth FBM terrain to match grass density */}
-            <mesh ref={meshRef} name="terrain" rotation={[-Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[grassAreaSize, grassAreaSize, segments, segments]} />
-                <primitive object={material} attach="material" />
+            <mesh ref={meshRef} name="terrain" material={materials} rotation={[-Math.PI / 2, 0, 0]}>
+                <primitive object={geometry} attach="geometry" />
             </mesh>
             {/* t6：边缘草簇（盖住草盘最外圈那块露出来的地板）。`?gring=0` 不挂。 */}
             {RING_SEGS.length > 0 && RING_W > 0 && (

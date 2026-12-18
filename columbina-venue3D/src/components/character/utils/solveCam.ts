@@ -16,6 +16,8 @@ const tempDir = new THREE.Vector3();
  * 转弯时她不会长时间侧着身子跑。
  */
 const TURN_GAIN = 8.0;
+const REFERENCE_HZ = 60;
+const STOP_SPEED = 0.01;
 
 /**
  * ★ 「转身画圆」的修法（本线改，2026-XX）。
@@ -97,8 +99,8 @@ export const solveCam = (
     const currentRotation = group.rotation.y;
     const diff = getShortestAngleDifference(currentRotation, targetRotation);
 
-    // 转向增益见文件头 TURN_GAIN。Math.min(1,…) 防低帧率下过冲。
-    group.rotation.y += diff * Math.min(1, delta * TURN_GAIN);
+    // 保留原 60 Hz 转向响应。松开时会沿当前朝向收尾，角度也要按时间换算。
+    group.rotation.y += diff * (1 - (1 - TURN_GAIN / REFERENCE_HZ) ** (delta * REFERENCE_HZ));
 
     // C. Move Forward
     // 位移方向 = 玩家输入方向（见文件头 MOVE_ALONG_INPUT 的推导）
@@ -108,16 +110,25 @@ export const solveCam = (
     targetSpeed = maxSpeed * Math.min(inputLen, 1.0);
   }
 
-  // D. Apply Speed
-  s.speed = THREE.MathUtils.lerp(s.speed, targetSpeed, s.speedLerpFactor);
+  // D. 按时间换算 60 Hz 每步的剩余速度差。不仅帧末速度，整段位移也要一致：
+  // 原算法每步先 lerp 再移动，所以要累加 q + q² + … + qⁿ（q = 1 - a）。
+  const a = s.speedLerpFactor;
+  const previous = s.speed;
+  s.speed = THREE.MathUtils.lerp(previous, targetSpeed, 1 - (1 - a) ** (delta * REFERENCE_HZ));
 
-  if (Math.abs(s.speed) > 0.01) {
+  if (targetSpeed !== 0 || Math.abs(previous) > STOP_SPEED) {
+    // 松开后只累计到越过停步阈值的那一刻，而不是丢掉跨过阈值的整帧。
+    const endSpeed = targetSpeed === 0 && Math.abs(s.speed) < STOP_SPEED
+      ? Math.sign(previous) * STOP_SPEED : s.speed;
+    const distance = a > 0
+      ? targetSpeed * delta + (previous - endSpeed) * (1 - a) / (a * REFERENCE_HZ)
+      : previous * delta;
     if (MOVE_ALONG_INPUT && moveAngle !== null) {
       // 「转身画圆」的修法：沿输入方向走直线，朝向让 B 段去追
       tempDir.set(Math.sin(moveAngle), 0, Math.cos(moveAngle));
-      group.position.addScaledVector(tempDir, s.speed * delta);
+      group.position.addScaledVector(tempDir, distance);
     } else {
-      group.translateZ(s.speed * delta);
+      group.translateZ(distance);
     }
   }
 

@@ -1,5 +1,6 @@
 /**
- * visRadius.ts —— 「世界可见半径」的**唯一真值**（task-15 / 用户 10-20 反馈3+4）。
+ * 1.68：40 m 仅为小道具和近模窗口。草按三维距离分层，树环、远林和地形单独管理。
+ * 以下 task-15 为旧版来由，不再用于规定草叶和远景范围。
  *
  * ── 用户原话与裁定 ──────────────────────────────────────────────────
  * 反馈3：他在截图里画了一条红线 ＝ **草地刷新边缘**（草盘 `GRASS_EDGE_FADE_IN 30 /
@@ -32,8 +33,22 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three/webgpu';
 import { QNUM } from '../utils/query';
+import { tdiff, tdiffZ } from '../worldWrap';
+import type { Locomotion } from './locomotion';
 
-/** 缺省可见半径（米）＝ 草盘边缘。见文件头「草盘本身不在这里定义」。 */
+// Only the terrain and lightweight silhouettes use this horizon. The grass,
+// colliders, GLBs and gameplay props retain their own small active windows.
+export const VISTA_CLIP = 448;
+export function advanceVista(current: number, riding: boolean, motion: Locomotion | undefined, dt: number): number {
+    if (riding) return 1;
+    if (!motion || motion.teleport || motion.pendingTeleport) return 0;
+    const height = Math.max(0, motion.y - Math.max(motion.groundY, motion.depth > 0 ? motion.waterY : -Infinity));
+    const target = motion.mode === 'glide' ? motion.glideWeight * Math.min(1,.62 + height/18) : 0;
+    const next = target + (current-target) * Math.exp(-7*Math.min(.1,dt));
+    return Math.abs(next-target)<.002 ? target : next;
+}
+
+/** 缺省近景细节半径（米）。 */
 export const R_VIS_BASE = 40;
 
 /** `?visr=` 原值；`null` = 没给参数。 */
@@ -51,6 +66,7 @@ export const R_VIS: number = VISR_OVR === null || VISR_OVR === 1
 
 /** 判据是否生效（`?visr=0` 时 false）。各子系统据此决定「要不要退回旧口径」。 */
 export const VISR_ON = Number.isFinite(R_VIS);
+export const VENUE_VIEW = VISR_OVR === null || VISR_OVR === 1 ? 120 : R_VIS;
 
 /**
  * 世界点 `(x, z)` 是否落在相机 `(camX, camZ)` 的可见圆**之外**。
@@ -80,11 +96,14 @@ export function useVisGate(
     ref: React.RefObject<THREE.Object3D | null>,
     x: number, z: number,
     enabled = true,
+    radius = R_VIS,
 ): void {
     const camera = useThree((s) => s.camera);
     useFrame(() => {
         const o = ref.current;
         if (!o) return;
-        o.visible = enabled && !outsideVis(x, z, camera.position.x, camera.position.z);
+        const dx=tdiff(camera.position.x,x), dz=tdiffZ(camera.position.z,z);
+        o.position.set(camera.position.x-x-dx,0,camera.position.z-z-dz);
+        o.visible = enabled && dx*dx+dz*dz <= radius*radius;
     });
 }

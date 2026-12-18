@@ -1,13 +1,14 @@
 import * as THREE from 'three'
-import { useMemo, useEffect, memo } from 'react'
+import { useMemo, useEffect, memo, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import { texture, equirectUV, uniform, mx_rotate3d, vec3, positionWorld, float, mix, smoothstep } from 'three/tsl'
-import { useKTX2Texture } from '@core'
+import { basisLoader } from '@core/hooks/useKTX2Texture'
+import { qualityProfile } from '../../core/quality'
 import { CameraMode, useGameStore } from '../../core/store/gameStore'
-import { uTime, uStarIntensity, uSkyTop, uSkyHorizon } from '../../core/shaders/uniforms';
+import { uTime, uStarIntensity, uSkyTop, uSkyHorizon, uVacuumNight, uSkyBlend } from '../../core/shaders/uniforms';
 
 export const Background = memo(function Background({ intensity, axis, speed }: { intensity: number, axis: [number, number, number], speed: number }) {
-  const { scene } = useThree()
+  const { scene, gl } = useThree()
 
   const uniforms = useMemo(() => ({
     uIntensity: uniform(0.1),
@@ -16,11 +17,22 @@ export const Background = memo(function Background({ intensity, axis, speed }: {
   }), [])
 
   const cameraMode = useGameStore((state) => state.cameraMode);
-  const map = useKTX2Texture({ map: '/textures/starmap_2020_4k.ktx2' }).map
-  map.mapping = THREE.EquirectangularReflectionMapping
-  map.colorSpace = THREE.SRGBColorSpace
-  map.wrapS = THREE.RepeatWrapping
-  map.wrapT = THREE.RepeatWrapping
+  const [map, setMap] = useState<THREE.Texture | null>(null)
+  useEffect(() => {
+    const size = qualityProfile.tier === 'high' ? 4 : qualityProfile.tier === 'low' ? 1 : 2
+    let active = true, loaded: THREE.Texture | null = null
+    Promise.resolve().then(async () => {
+      if (!active) return
+      const t = await basisLoader(gl).loadAsync(`/textures/starmap_2020_${size}k.ktx2`)
+      if (!active) { t.dispose(); return }
+      t.mapping = THREE.EquirectangularReflectionMapping
+      t.colorSpace = THREE.SRGBColorSpace
+      t.wrapS = t.wrapT = THREE.RepeatWrapping
+      loaded = t
+      setMap(t)
+    }).catch(err=>console.warn('[sky] 星图不可用，保留渐变天空与星点',err))
+    return () => { active=false; loaded?.dispose() }
+  }, [gl])
 
   useEffect(() => {
     uniforms.uIntensity.value = cameraMode === CameraMode.FPV ? 1 : intensity
@@ -29,13 +41,12 @@ export const Background = memo(function Background({ intensity, axis, speed }: {
   }, [cameraMode, intensity, axis, speed])
 
   useEffect(() => {
-    if (map) {
+    {
       const dir = positionWorld.normalize()
       const angle = uTime.mul(uniforms.uSpeed)
       const rotatedDir = mx_rotate3d(dir, angle, uniforms.uAxis)
       const finalUVs = equirectUV(rotatedDir)
 
-      const bgNode = texture(map, finalUVs).mul(uniforms.uIntensity)
 
       // ★ 昼夜循环：`uStarIntensity` 由 `core/sky/sunCycle.ts` 每帧写（1=深夜，0=白天）。
       //   白天不能是「星空被调暗」——那是一片灰，得换成真正的天光渐变。
@@ -48,7 +59,10 @@ export const Background = memo(function Background({ intensity, axis, speed }: {
       const skyGrad = smoothstep(float(-0.14), float(0.95), viewDir.y)
       const skyNode = mix(uSkyHorizon, uSkyTop, skyGrad)
 
-      scene.backgroundNode = mix(skyNode, bgNode, uStarIntensity)
+      // 满星时仍保留一层夜空渐变，不把地平线也替换成星图的纯黑底。
+      const haze = mix(vec3(.012,.023,.052), vec3(.002,.004,.015), skyGrad)
+        .mul(float(1).sub(uVacuumNight)).mul(float(1).sub(uSkyBlend))
+      scene.backgroundNode = map ? mix(skyNode, texture(map, finalUVs).rgb.mul(uniforms.uIntensity).add(haze), uStarIntensity) : skyNode
     }
     return () => {
       scene.backgroundNode = null
@@ -58,4 +72,3 @@ export const Background = memo(function Background({ intensity, axis, speed }: {
 
   return null
 })
-

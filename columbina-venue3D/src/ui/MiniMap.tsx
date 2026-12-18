@@ -25,6 +25,11 @@
  */
 import { useEffect, useRef } from 'react';
 import { REGIONS } from '../core/worldRegions';
+import { COASTS, coastAt } from '../core/world/coasts';
+import { southWeight } from '../core/world/south';
+import { paintLakeOverlay } from '../core/worldMapBake';
+import { POND_CX, POND_CZ, POND_R_OUT, WATER_ON } from '../core/world/waterState';
+import { tdiff, tdiffZ, wrapZ } from '../core/worldWrap';
 import { minimapState } from './minimapState';
 import { guideState } from './guideState';
 
@@ -75,6 +80,10 @@ export function MiniMap() {
 
         let raf = 0;
         let last = -1e9;
+        const areas = [
+            ...(WATER_ON ? [{cx:POND_CX,cz:POND_CZ,r:POND_R_OUT}] : []),
+            ...COASTS.map(c=>({...c,r:62})),
+        ].map(a=>({...a, canvas:undefined as HTMLCanvasElement|undefined}));
 
         const draw = () => {
             raf = requestAnimationFrame(draw);
@@ -88,8 +97,8 @@ export function MiniMap() {
             const pz = st.z;
 
             // 世界 → 画布：北（世界 -Z）朝上 ⇒ z 越大越靠下
-            const mx = (wx: number) => cx + (wx - px) * s;
-            const my = (wz: number) => cy + (wz - pz) * s;
+            const mx = (wx: number) => cx + tdiff(wx, px) * s;
+            const my = (wz: number) => cy + tdiffZ(wz, pz) * s;
 
             // ── 任务指引的几何，先算一次 ──────────────────────────────
             // 两个绘制点（环在 clip 内、箭头在 clip 外）都要用，所以在这里统一算好。
@@ -159,6 +168,25 @@ export function MiniMap() {
                     ctx.fillStyle = 'rgba(235,245,255,0.95)';
                     ctx.fillText(label, rx, ry);
                 }
+            }
+
+            // 单次烘焙，平移复用；金色任务点和朝向扇形仍在上层。
+            for (const area of areas) {
+                const dx=tdiff(area.cx,px), dz=tdiffZ(area.cz,pz);
+                if(dx*dx+dz*dz >= (VIEW_R + area.r)**2) continue;
+                const diameter = 2 * area.r;
+                if (!area.canvas) {
+                    const lake = area.canvas = document.createElement('canvas');
+                    lake.width = lake.height = diameter;
+                    const g = lake.getContext('2d');
+                    if (g) {
+                        const img = g.createImageData(diameter, diameter);
+                        paintLakeOverlay(img.data, diameter,area.cx,area.cz,area.r);
+                        g.putImageData(img, 0, 0);
+                    }
+                }
+                ctx.drawImage(area.canvas, cx + (dx - area.r) * s, cy + (dz - area.r) * s,
+                    diameter * s, diameter * s);
             }
 
             // 边缘暗角：让「世界还没走到」这件事有观感
@@ -270,7 +298,7 @@ export function MiniMap() {
             }
 
             // ── 下面两行读数 ──
-            const label = REGION_LABEL[st.region] ?? st.region;
+            const label = coastAt(px,pz)?.name ?? (southWeight(px,pz) > .5 ? '草原' : REGION_LABEL[st.region] ?? st.region);
             const hh = Math.floor(st.hour) % 24;
             const mm = Math.floor((st.hour % 1) * 60);
             const clock = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
@@ -279,12 +307,12 @@ export function MiniMap() {
             ctx.textBaseline = 'top';
             ctx.font = '600 11px system-ui, "Microsoft YaHei", sans-serif';
             ctx.fillStyle = 'rgba(235,245,255,0.95)';
-            ctx.fillText(`${label}  x${px.toFixed(0)} z${pz.toFixed(0)}`, 2, SIZE + 2);
+            ctx.fillText(`${label}  x${Math.floor(tdiff(px,0))} z${Math.floor(wrapZ(pz))}`, 2, SIZE + 2);
 
             // 另外两个区域还有多远 —— 「方向指示」真正要回答的问题
             const others = REGIONS
                 .filter((d) => d.id !== st.region)
-                .map((d) => ({ d, dist: Math.hypot(d.cx - px, d.cz - pz) - d.r }))
+                .map((d) => ({ d, dist: Math.hypot(tdiff(d.cx, px), tdiffZ(d.cz, pz)) - d.r }))
                 .sort((a, b) => a.dist - b.dist);
             const hint = others
                 .map((o) => `${REGION_LABEL[o.d.id]}${o.dist <= 0 ? '到了' : `${o.dist.toFixed(0)}m`}`)

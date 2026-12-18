@@ -50,7 +50,8 @@ const SUN_HIGH = (() => {
     catch { return new THREE.Color('#fff6e8') }
 })()
 const SUN_LOW = new THREE.Color('#ff7a35')
-/** 白天补的环境光；夜里为 0（⇒ 会场零回归）。 */
+/** 月夜给背光草叶留冷色底光，日出后平滑回到原日间光。 */
+const AMB_NIGHT = new THREE.Color('#b5caff')
 const AMB_PEAK = QNUM('ambpeak', 0.85)!
 const AMB_DAY = new THREE.Color('#a9c8e8')
 
@@ -151,8 +152,8 @@ export function sunStateFor(hour: number): SkyState {
     const sunI = SUN_PEAK * smoothstep(-3, 14, elevDeg)
     _out.lightIntensity = MOON_INTENSITY + (sunI - MOON_INTENSITY) * dayness
 
-    _out.ambientColor.copy(AMB_DAY)
-    _out.ambientIntensity = AMB_PEAK * dayness
+    _out.ambientColor.copy(AMB_NIGHT).lerp(AMB_DAY, dayness)
+    _out.ambientIntensity = AMB_PEAK * dayness + .55 * (1-dayness)
 
     // 星空：太阳落到 -10° 以下全亮，升到 0° 全灭
     _out.starIntensity = 1 - smoothstep(-10, 0, elevDeg)

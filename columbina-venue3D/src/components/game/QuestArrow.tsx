@@ -16,11 +16,11 @@
  * 项目为此专门返工过一轮：useFrame 里 `new THREE.Vector3()` / `pointXZ1()` /
  * `worldHeightCPU()` 都会**每帧新建数组/对象**，60 fps 下就是持续喂 GC。
  * 所以：
- *   ① 目标坐标在挂载时算一次，拍平成数字存进表（`buildTargets`）；
+ *   ① 直接读取互动注册表里的目标，复用自动寻路的实例选择；
  *   ② 地面高度**懒算 + 缓存**（见 `heightOf`）—— 不能挂载时算，因为
  *      `WorldController` 会在 effect 里把地形振幅 uniform 从 1.5 改成 0.55，
  *      早算一步会把高度放大 2.7 倍，箭头直接浮到半空；
- *   ③ 帧内只剩 `Math.sin` 与 `position.set`（改已有 Vector3 的分量，不新建）。
+ *   ③ 帧内原地把箭头放到与模型一致的最近副本。
  *
  * ── 目标解析规则（任务3 的判定，集中在这一处）────────────────────────
  *   · 委托还没接            → 指**发委托的 NPC**（玩家得先去找他说话）
@@ -32,24 +32,15 @@
  *
  * ── 点位多实例怎么办 ──────────────────────────────────────────────────
  * `rose ×3 / lantern ×3 / litter ×5 / mushroom ×2` 是多实例摆放，而箭头只能指一处。
- * 取 `layout.pointXZ1()`（= `POINT_SPOTS[id]` 的第一处）。理由：第一处就是
- * `CollectProps` 建实例的数组顺序里的第 0 个，玩家照着走过去必然能交互；
- * 指中心点反而可能落在某个实例之间的空地上，白跑一趟。
- *
- * ── NPC 坐标为什么走 `npcStandSpots()` ────────────────────────────────
- * `layout.NPC_SPOTS` 是**死代码**（全 src 无调用），真正的落点由 `NpcCrowd`
- * 的黄金角散点决定；`GameLayer` 注册 F 键互动点用的也是这份表。这里用同一个函数，
- * 箭头才和模型、互动点三者重合（踩过的坑见 `NpcCrowd.tsx` 346-351 行的说明）。
+ * 取 `questInteractTarget` 返回的最近可用实例，而非第 0 株。采集后箭头才能跟到下一株。
  */
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 
 import { QUESTS } from '../../core/game/copy';
-import { pointXZ1 } from '../../core/game/layout';
-import { useGameStore2 } from '../../core/game/questStore';
-import { worldHeightCPU } from '../../core/worldRegions';
-import { NPC_ROSTER, npcStandSpots } from '../npc/NpcCrowd';
+import { questInteractTarget } from '../../core/game/autowalk';
+import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 import { questArrowState } from '../../ui/guideState';
 
 /** 金色强调色：任务列表徽章 / InteractHint「按 F」是同一支，不平白引入新颜色。 */
@@ -71,57 +62,9 @@ const CONE_R = 0.22;
 const SHAFT_H = 0.38;
 const SHAFT_R = 0.06;
 
-/**
- * 一条委托的两个候选落点，**拍平成数字**（帧内不再碰数组）。
- * `alt*` 给 q1 的 `targetNpc` 用；没有就与 `npc*` 相同。
- */
-interface ArrowTarget {
-    npcX: number;
-    npcZ: number;
-    altX: number;
-    altZ: number;
-    ptX: number;
-    ptZ: number;
-    hasPoint: boolean;
-}
-
 /** 按 id 索引 14 条委托。帧内用 `QUESTS.find(cb)` 会每帧新建一个闭包，所以先建表。 */
 const QUEST_BY_ID: Record<string, (typeof QUESTS)[number]> = {};
 for (const q of QUESTS) QUEST_BY_ID[q.id] = q;
-
-type Spot = { x: number; z: number; yaw: number };
-
-/** 按 `NPC_ROSTER` 顺序从站位表取某人 XZ —— 与 `GameLayer.npcPos()` 完全同源。 */
-function npcXZ(id: string, spots: Spot[]): { x: number; z: number } | null {
-    const i = NPC_ROSTER.findIndex((d) => d.id === id);
-    if (i < 0) return null;
-    const s = spots[i];
-    return s ? { x: s.x, z: s.z } : null;
-}
-
-/** 挂载时把 14 条委托的坐标一次性拍平（只调用一次，不进帧循环）。 */
-function buildTargets(): Record<string, ArrowTarget> {
-    /* `npcStandSpots()` 每次调用都会重跑一遍散点算法，所以整张表只取一次再索引。 */
-    const spots = npcStandSpots();
-    const out: Record<string, ArrowTarget> = {};
-    for (const q of QUESTS) {
-        const giver = npcXZ(q.npc, spots);
-        const alt = q.targetNpc ? npcXZ(q.targetNpc, spots) : null;
-        const pt = q.pointId ? pointXZ1(q.pointId) : null;
-        const bx = giver ? giver.x : 0;
-        const bz = giver ? giver.z : 0;
-        out[q.id] = {
-            npcX: bx,
-            npcZ: bz,
-            altX: alt ? alt.x : bx,
-            altZ: alt ? alt.z : bz,
-            ptX: pt ? pt[0] : 0,
-            ptZ: pt ? pt[1] : 0,
-            hasPoint: !!pt,
-        };
-    }
-    return out;
-}
 
 export function QuestArrow({ visible }: { visible: boolean }) {
     const group = useRef<THREE.Group>(null);
@@ -162,10 +105,8 @@ export function QuestArrow({ visible }: { visible: boolean }) {
         [],
     );
 
-    const targets = useMemo(buildTargets, []);
-
     /* 地面高度缓存：`worldHeightCPU` 内部会建 Record（`regionWeights`），
-     * 每帧调就是每帧分配。高度只跟 (x,z) 与固定的地形参数有关，按「委托:落点类型」
+     * 每帧调就是每帧分配。高度只跟 (x,z) 与固定的地形参数有关，按互动实例 id
      * 缓存一次即可。懒算的理由见文件头（要等 WorldController 把振幅 uniform 改完）。 */
     const heights = useRef<Record<string, number>>({});
     const heightOf = (key: string, x: number, z: number): number => {
@@ -187,47 +128,20 @@ export function QuestArrow({ visible }: { visible: boolean }) {
         }
 
         const q = QUEST_BY_ID[id];
-        const t = targets[id];
-        if (!q || !t) {
+        const t = q && questInteractTarget(q);
+        if (!t) {
             g.visible = false;
             return;
         }
-
-        const st = useGameStore2.getState();
-        if (st.delivered.includes(id)) {
-            g.visible = false;
-            return;
-        }
-
-        const accepted = st.accepted.includes(id);
-        const need = q.count ?? 1;
-        const got = st.collected[id] ?? 0;
-
-        /* 规则见文件头。q1 是唯一 kind==='talk' 的，`targetNpc` 决定「找谁说话」。 */
-        let toPoint = false;
-        let x = t.npcX;
-        let z = t.npcZ;
-        if (accepted) {
-            if (q.kind === 'talk') {
-                x = t.altX;
-                z = t.altZ;
-            } else if (got < need && t.hasPoint) {
-                toPoint = true;
-                x = t.ptX;
-                z = t.ptZ;
-            }
-        }
-
-        const base = toPoint
-            ? heightOf(`${id}:p`, x, z) + ARROW_Y_POINT
-            : heightOf(`${id}:n`, x, z) + ARROW_Y_NPC;
+        const base = heightOf(t.id, t.x, t.z) + (t.id.startsWith('point:') ? ARROW_Y_POINT : ARROW_Y_NPC);
 
         /* 上下浮动。只做浮动不做自转：圆锥 + 圆柱是绕 Y 轴旋转对称的，
          * 转起来画面上**完全看不出来**，没必要为了「有动画」白烧一次矩阵更新。 */
         const bob = Math.sin((state.clock.elapsedTime / BOB_PERIOD) * Math.PI * 2) * BOB_AMP;
 
         g.visible = true;
-        g.position.set(x, base + bob, z);
+        nearestRegionCenter(state.camera.position.x, state.camera.position.z, t.x, t.z, g.position);
+        g.position.y = base + bob;
     });
 
     return (

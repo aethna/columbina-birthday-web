@@ -45,21 +45,25 @@
  * 跑完各 pass，最后再用保存下来的值做输出转换 ⇒ 我们设的 `ACESFilmicToneMapping`
  * 会被正确地应用在最后一步（见 `three.webgpu.js` 的 `PostProcessing.render`）。
  */
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
-import { float, int, pass, uniform, vec3, vec4 } from 'three/tsl';
+import { float, Fn, If, int, pass, rtt, uniform, vec3, vec4 } from 'three/tsl';
 // @ts-expect-error three 的 examples 没有随包发 .d.ts
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 // @ts-expect-error three 的 examples 没有随包发 .d.ts
 import { radialBlur } from 'three/addons/tsl/display/radialBlur.js';
 import { QNUM } from '../core/utils/query';
 import { uSunColor, uSunDir } from '../core/shaders/uniforms';
+import { stableBloom } from './StableBloom';
+import { qualityProfile, samplePlan } from '../core/quality';
 
 /** `?pp=0` 整个后处理退化成直出（A/B 对照 + 出问题时的保命开关） */
 const PP_ON = QNUM('pp', 1)! > 0;
 /** `?bloom=0` 只留 ACES，不加辉光 */
-const BLOOM_ON = QNUM('bloom', 1)! > 0;
+const BLOOM_SCALE = Math.min(1, Math.max(.25, QNUM('bloomscale', qualityProfile.bloomScale || .5)));
+const BLOOM_ON = QNUM('bloom', qualityProfile.bloomScale)! > 0 && QNUM('bloomstr', .45) > 0;
+const STABLE_BLOOM_BINDINGS = QNUM('bloombindings', 1) !== 0;
 /** 辉光强度。官方 GUI 范围 0~3，默认 1.0；我们只想要「亮处微微溢光」 */
 const BLOOM_STRENGTH = QNUM('bloomstr', 0.45)!;
 /** 辉光半径。越大越糊成一片 */
@@ -95,7 +99,7 @@ const EXPOSURE = QNUM('exposure', 1.0)!;
 
 /* ── 丁达尔光 ───────────────────────────────────────────────────────── */
 /** `?rays=0` 关掉光柱 */
-const RAYS_ON = QNUM('rays', 1)! > 0;
+const RAYS_ON = QNUM('rays', qualityProfile.tier==='low' ? 0 : 1)! > 0 && QNUM('raysstr', .85) > 0;
 /** 光柱叠加强度。太大整片天会糊成白 */
 const RAYS_STRENGTH = QNUM('raysstr', 0.85)!;
 /** 亮度门槛。⚠️ 这个数是在**线性空间**里比的，别拿 sRGB 直觉来估：
@@ -131,14 +135,17 @@ export function PostFX() {
     const raysWeight = useMemo(() => uniform(0), []);
 
     const pp = useMemo(() => {
-        if (!PP_ON) return null;
+        if (!PP_ON || (!RAYS_ON && !BLOOM_ON)) return null;
         try {
             const pipeline: any = new (THREE as any).PostProcessing(gl);
-            const scenePass: any = (pass as any)(scene, camera);
+            const scenePass: any = (pass as any)(scene, camera, { samples:samplePlan(qualityProfile, QNUM).scene });
             const color: any = scenePass.getTextureNode('output');
             let out: any = color;
+            let raysInput: ReturnType<typeof rtt> | null = null;
+            let bloomPass: any = null;
             if (BLOOM_ON) {
-                const b: any = (bloom as any)(color);
+                const b: any = STABLE_BLOOM_BINDINGS ? stableBloom(color, BLOOM_SCALE) : (bloom as any)(color);
+                bloomPass = b;
                 /* 官方示例里三个都是 `uniform`，要改 `.value`（不是直接赋值） */
                 b.threshold.value = BLOOM_THRESHOLD;
                 b.strength.value = BLOOM_STRENGTH;
@@ -157,10 +164,9 @@ export function PostFX() {
                 const lum = color.rgb.dot(vec3(0.2126, 0.7152, 0.0722));
                 const lit = lum.sub(float(RAYS_THRESHOLD)).max(float(0.0)).min(float(1.0));
                 const src = color.rgb.mul(lit).mul(uSunColor);
-                /* ② 以太阳屏幕坐标为圆心做径向模糊。
-                       `radialBlur` 内部走 `convertToTexture` ⇒ 这里可以喂表达式，
-                       它会自己开一张离屏 RT（成本 = 一次全屏 + 32 次采样）。 */
-                const shafts: any = (radialBlur as any)(vec4(src, float(1.0)), {
+                // 显式持有径向模糊的输入纹理，权重为零时也能停掉这次离屏绘制。
+                raysInput = rtt(vec4(src, float(1.0)));
+                const shafts: any = (radialBlur as any)(raysInput, {
                     center: raysCenter,
                     weight: float(0.85),
                     decay: float(RAYS_DECAY),
@@ -171,16 +177,40 @@ export function PostFX() {
                    —— 它**已经把原像素加回来了**（等价于 `base + 0.5 * blur`）。
                    我们只要光柱，必须把 base 减掉，否则亮天会被平白加亮一倍。 */
                 const shaftsOnly = shafts.rgb.sub(src);
-                /* ③ 按总权重加回画面（raysWeight 每帧在 useFrame 里算） */
-                out = out.add(shaftsOnly.mul(float(RAYS_STRENGTH)).mul(raysWeight));
+                const base = out;
+                // 权重在整帧内一致。为零时加回零光量，跳过全部径向采样。
+                out = Fn(() => {
+                    const contribution = vec3(0).toVar();
+                    If(raysWeight.greaterThan(0), () => {
+                        contribution.assign(shaftsOnly.mul(float(RAYS_STRENGTH)).mul(raysWeight));
+                    });
+                    return base.add(contribution);
+                })();
             }
             pipeline.outputNode = out;
-            return pipeline;
+            return { pipeline, raysInput, bloomPass, scenePass };
         } catch (e) {
             console.warn('[postfx] 后处理建图失败，退回直出（不会黑屏）：', e);
             return null;
         }
     }, [gl, scene, camera, raysCenter, raysWeight]);
+
+    const activePipeline = useRef<typeof pp>(null);
+    useEffect(() => {
+        activePipeline.current = pp;
+        return () => {
+            activePipeline.current = null;
+            if (!pp) return;
+            // StrictMode can reattach the same pipeline before the microtask runs.
+            queueMicrotask(() => {
+                if (activePipeline.current === pp) return;
+                pp.pipeline.dispose();
+                pp.raysInput?.renderTarget?.dispose();
+                pp.scenePass.dispose();
+                pp.bloomPass?.dispose();
+            });
+        };
+    }, [pp]);
 
     /* ★ 全局 ACES tone mapping。
        注意：即使 `pp` 为 null（?pp=0 或建图失败）也照样设 —— 那是纯渲染器路径，
@@ -224,8 +254,14 @@ export function PostFX() {
                z > 1 = 太阳在镜头背后。 */
             (window as any).__rays = { x: +sx.toFixed(4), y: +sy.toFixed(4), w: +raysWeight.value.toFixed(4), z: +probe.z.toFixed(3) };
         }
-        if (pp) pp.render();
-        else gl.render(scene, camera);
+        if (pp) {
+            if (pp.raysInput) {
+                const raysVisible = raysWeight.value > 0;
+                pp.raysInput.autoUpdate = raysVisible;
+                pp.raysInput.textureNeedsUpdate = raysVisible;
+            }
+            pp.pipeline.render();
+        } else gl.render(scene, camera);
     }, 1);
 
     return null;

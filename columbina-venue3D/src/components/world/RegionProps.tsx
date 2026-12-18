@@ -24,8 +24,9 @@
  * 素材全部是 Poly Haven CC0（见 `VenuePropsReal.tsx` 文件头），
  * GLB 已归一化成「高度 = 1、底面贴地」⇒ **scale 直接就是米**。
  */
-import { useEffect, useState } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useCallback } from 'react';
+import { useFrame, useThree, type RootState } from '@react-three/fiber';
+import { useLocalAsset } from './stream';
 import * as THREE from 'three/webgpu';
 import {
     vec3, vec4, float, dot,
@@ -35,6 +36,7 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { QNUM } from '../../core/utils/query';
 import { R_VIS, VISR_ON, outsideVis } from '../../core/world/visRadius';
+import { tdiff, tdiffZ } from '../../core/worldWrap';
 import { REGION_BY_ID, scatterRegion, type ScatterItem } from '../../core/worldRegions';
 import { loadMoonRegolith, type GroundMaps } from '../../core/textures/groundMaps';
 import { uSunDir } from '../../core/shaders/uniforms';
@@ -163,13 +165,8 @@ function applyMoonSkin(root: THREE.Group, maps: GroundMaps): void {
        现在取 1.0：0.2 m 的石头上铺 2.6 m 的贴图，颗粒比石头本身还大，
        效果是**石头本身是均匀的一色**（正确：这么小的碎石在真实照片里就是一个小色块），
        靠 PBR 明暗而不是靠花纹来读。 */
-    const ALB_REPEAT = 1.0;
-    const alb = maps.albedo.clone();
-    alb.repeat.set(ALB_REPEAT, ALB_REPEAT); alb.needsUpdate = true;
-    const nrm = maps.normal.clone();
-    nrm.repeat.set(ALB_REPEAT, ALB_REPEAT); nrm.needsUpdate = true;
-    const rgh = maps.rough.clone();
-    rgh.repeat.set(ALB_REPEAT, ALB_REPEAT); rgh.needsUpdate = true;
+    // 原采样器本来就是 repeat=1，共享原 texture，避免每种石头各自上传一套。
+    const {albedo:alb, normal:nrm, rough:rgh} = maps;
 
     root.traverse((o: any) => {
         if (!o.isMesh) return;
@@ -242,13 +239,13 @@ function applyMoonSkin(root: THREE.Group, maps: GroundMaps): void {
     });
 }
 
-async function buildRegionProps(sb: string[]): Promise<THREE.Group> {
+async function buildRegionProps(gl:RootState['gl'], sb: string[]): Promise<THREE.Group> {
     const loader = new GLTFLoader();
     const cache: Record<string, THREE.Group | null> = {};
 
     // 月面皮肤用到的三张真月壤贴图（和 Terrain.tsx 用的是同一组文件）
     let regolith: GroundMaps | null = null;
-    try { regolith = await loadMoonRegolith(); }
+    try { regolith = await loadMoonRegolith(gl,true); }
     catch (e) { sb.push(`[region-props] 月壤贴图加载失败，月球石头保持原样: ${e}`); }
 
     const getAsset = async (key: string, moonSkin = false): Promise<THREE.Group | null> => {
@@ -334,18 +331,14 @@ async function buildRegionProps(sb: string[]): Promise<THREE.Group> {
 }
 
 export function RegionProps({ visible = true }: { visible?: boolean }) {
-    const [group, setGroup] = useState<THREE.Group | null>(null);
-    useEffect(() => {
-        let dead = false;
+    const gl = useThree(s=>s.gl);
+    const build = useCallback(async()=>{
         const sb: string[] = [];
-        buildRegionProps(sb)
-            .then((g) => {
-                sb.forEach((s) => console.log(s));
-                if (!dead) setGroup(g);
-            })
-            .catch((e) => console.log('[region-props] 构建失败 ' + e));
-        return () => { dead = true; };
-    }, []);
+        const g = await buildRegionProps(gl,sb);
+        sb.forEach(s=>console.log(s));
+        return g;
+    },[gl]);
+    const group = useLocalAsset(build,false);
     /* ★★ 距离剔除 —— 与 `VenuePropsReal` 同一件事（用户 m02260 / m02439）。
        月岩散置在月球区（中心 0,-196、半径 40）里，地形盘半宽 80 m，
        相机离月球中心超过 140 m 时它们已经在地形盘外，直接不发 draw call。
@@ -357,11 +350,12 @@ export function RegionProps({ visible = true }: { visible?: boolean }) {
          `core/world/visRadius.ts` 的 `R_VIS`。整组 140 m 那条保留（`?visr=0` 时
          就完全回到旧行为）。 */
     const HIDE_R = 140;
-    const MOON_CX = 0, MOON_CZ = -196;
+    const {cx:MOON_CX,cz:MOON_CZ} = REGION_BY_ID.moon;
     const _wp = new THREE.Vector3();
     useFrame(({ camera }) => {
         if (!group) return;
-        const dx = camera.position.x - MOON_CX, dz = camera.position.z - MOON_CZ;
+        const dx = tdiff(camera.position.x, MOON_CX), dz = tdiffZ(camera.position.z, MOON_CZ);
+        group.position.set(camera.position.x-MOON_CX-dx,0,camera.position.z-MOON_CZ-dz);
         const on = visible && dx * dx + dz * dz < HIDE_R * HIDE_R;
         group.visible = on;
         if (!on || !VISR_ON) return;

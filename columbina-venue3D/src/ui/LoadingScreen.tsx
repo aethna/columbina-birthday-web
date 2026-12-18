@@ -76,13 +76,13 @@ export function LoadingScreen() {
     }, [active, downloadProgress, compileProgress]);
 
     useEffect(() => {
-        if (!active && loaded === total && total > 0) {
+        if (loaded === total && total > 0) {
             const t = setTimeout(() => setIsReadyToStart(true), 200);
             return () => clearTimeout(t);
         }
-    }, [active, loaded, total]);
+    }, [loaded, total]);
 
-    const handleStart = () => {
+    useEffect(() => {
         if (!isReadyToStart || gpuError) return;
         setIsGameStarted(true);
         if (containerRef.current) {
@@ -93,13 +93,10 @@ export function LoadingScreen() {
                 onComplete: () => setIsVisible(false)
             });
         }
-    };
-
-    useEffect(() => {
         return () => {
             if (animationRef.current) animationRef.current.kill();
         };
-    }, []);
+    }, [isReadyToStart, gpuError, setIsGameStarted]);
 
     if (!isVisible) return null;
 
@@ -170,16 +167,13 @@ export function LoadingScreen() {
 
                     {/* Intro Text */}
                     <div style={{
-                        textAlign: 'left',
+                        textAlign: isMobileLandscape ? 'left' : 'center',
                         display: 'inline-block',
                         lineHeight: '1.5', color: '#ccc',
                         marginBottom: isMobileLandscape ? '0' : '3rem',
                         fontSize: isMobileLandscape ? '0.75rem' : 'inherit',
                     }}>
-                        <p>
-                            霜月之下，一片无边会场。草地由 GPU 实时生成，
-                            每根草叶都是算出来的，没有一张草贴图。
-                        </p>
+                        <p>霜月之下，一片无边会场。</p>
 
                     </div>
                 </div>
@@ -195,23 +189,17 @@ export function LoadingScreen() {
                 }}>
                     {/* Play Button & Progress Bar */}
                     <div className='play'>
-                        <button
-                            onClick={handleStart}
-                            disabled={!isReadyToStart || !!gpuError}
-                            style={playButtonStyle}
-                            onMouseEnter={(e) => (isReadyToStart && !gpuError) && (e.currentTarget.style.transform = 'scale(1.02)')}
-                            onMouseLeave={(e) => (isReadyToStart && !gpuError) && (e.currentTarget.style.transform = 'scale(1)')}
-                        >
+                        <div role="status" style={playButtonStyle}>
                             {gpuError ? (
                                 <span style={{ letterSpacing: '2px' }}>SYSTEM INCOMPATIBLE</span>
                             ) : isReadyToStart ? (
-                                "[ START ]"
+                                "正在入场…"
                             ) : (
                                 <span>
                                     {active ? "LOADING" : "CALIBRATING"}... {displayProgress}%
                                 </span>
                             )}
-                        </button>
+                        </div>
 
                         <div style={{
                             width: '100%', maxWidth: '250px', height: '1px', background: '#222', margin: '10px auto',
@@ -242,7 +230,7 @@ export function LoadingScreen() {
                             ) : (
                                 <>
                                     <InstructionRow input={<><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key></>} label="MOVE" />
-                                    <InstructionRow input={<Key>SHIFT</Key>} label="RUN" />
+                                    <InstructionRow input={<Key>SPACE</Key>} label="JUMP / GLIDE" />
                                     <InstructionRow input={<Key>C</Key>} label="CAM" />
                                     <InstructionRow input={<MouseIcon />} label="LOOK" />
                                 </>

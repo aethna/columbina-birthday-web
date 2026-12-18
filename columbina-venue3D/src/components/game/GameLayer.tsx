@@ -26,12 +26,8 @@
  * 那还好；但如果**书桌和 NPC 同时挂着**，玩家站在两者中间时提示会来回跳。
  * 所以按阶段**真的注销**：写邀请函阶段表里只有书桌 + 信箱。
  *
- * ── 为什么 NPC 用「整群重挂」而不是原地换姿势 ────────────────────────
- * `NpcCrowd` 的站姿/坐姿是**加载期烘焙**的（`?npcpose=stand|sit` 决定扫哪个
- * 动作、要不要把腿链抹回绑定姿势）。坐姿那套绝不能走「腿链 → identity」那步
- * （见 `NpcCrowd.tsx:657`），所以换姿势只能重挂、重新烘。用户 m02762 也明确
- * 允许「刷新过程慢就加黑屏淡入淡出」，那就走黑屏 —— 顺带把 43.9 MB 的
- * PMX 重新下载（浏览器有缓存，实际是解码耗时）遮住。
+ * 同一个 VenueNpcCrowd 跨委托/宴会持有资源。内部按阶段重挂姿势、重新烘焙，
+ * 坐姿保留腿链 IK；回到写信阶段才卸载整个会场群像。过渡不等待 15 人全部加载。
  */
 
 import { useEffect, useMemo, useRef } from 'react';
@@ -59,11 +55,13 @@ import { setGuide } from '../../ui/guideState';
 import { setNpcMarks } from '../../ui/npcMapState';
 /* ★ 任务5：自动寻路。这里只用「取消」和「探针」，目标解析/每帧步进都在
  *  `autowalk.ts`（被 `QuestList` 触发、被 `MmdCharacter` 的 useFrame 消费）。 */
-import { cancelNav, navActiveId, navState, navStep, toggleAutowalk } from '../../core/game/autowalk';
+import { cancelNav, navActiveId, navState, navStep, questInteractTarget, toggleAutowalk } from '../../core/game/autowalk';
+import { nearestRegionCenter } from '../../core/worldRegions';
+import { markTeleport } from '../../core/world/locomotion';
 
 import { DeskProps } from './DeskProps';
 import { CollectProps } from './CollectProps';
-import { NpcCrowd, NPC_ROSTER, npcStandSpots, npcSeatSpots } from '../npc/NpcCrowd';
+import { VenueNpcCrowd, NPC_ROSTER, npcStandSpots, npcSeatSpots } from '../npc/NpcCrowd';
 import { Banquet } from '../venue/Banquet';
 import { setKeepOutProps } from '../../core/world/keepOut';
 import { syncKeepOutUniforms } from '../grass/hooks/useGrassUniforms';
@@ -108,8 +106,10 @@ function teleport(
     lookX: number,
     lookZ: number,
 ): void {
-    char.position.set(x, char.position.y, z);
+    // 玩家可能在已跨界的会场写信、寄信或切蛋糕；只调整本地站位，不跳回原点那一幅。
+    nearestRegionCenter(char.position.x, char.position.z, x, z, char.position);
     char.rotation.y = yawTo(x, z, lookX, lookZ);
+    markTeleport(char.userData?.locomotion);
 }
 
 /** 取某个 NPC 的中文名（`copy.ts` 是唯一真值）。 */
@@ -228,12 +228,17 @@ export function GameLayer() {
     useFrame(() => {
         const c = characterRef?.current;
         if (!c) return;
-        if (dialogOpen || photoOpen) {
+        if (dialogOpen || photoOpen || writingIndex >= 0 || useGameStore2.getState().albumOpen || useGameStore2.getState().fade) {
             /* 对话/看合影时清掉目标 —— 否则「按 F 继续」和「按 F 打招呼」两条提示会同时出现。 */
             clearNearest();
             /* ★ 任务5：对话/合影弹出来时也停下自动寻路 —— 玩家已经到跟前了，
              *  再往前走就会顶着 NPC 转圈（而且他根本看不见脚下的路）。 */
             cancelNav();
+            return;
+        }
+        // 深水可继续自动游向浅滩，但不能从水里或空中隔层采集、写信或与 NPC 对话。
+        if (c.userData?.locomotion?.canInteract === false) {
+            clearNearest();
             return;
         }
         updateNearest(c.position.x, c.position.z);
@@ -251,25 +256,17 @@ export function GameLayer() {
             /* 任务①：11 封没写完 → 指书桌；写完了 → 指信箱。 */
             g = lettersReady ? MAILBOX_GUIDE : DESK_GUIDE;
         } else if (phase === 'quest') {
-            /* 任务②/③：优先指「离玩家最近的那个未完成目标」—— 这里退而求其次，
-             * 指第一个还没交付的委托对应的点。玩家跑图时看任务列表就能对号。 */
+            // 保留首个未交付委托的自动指引，按实际进度切换 NPC、尚未采集的实例、交差 NPC。
             const st = useGameStore2.getState();
             const next = QUESTS.find((q) => !st.delivered.includes(q.id));
-            if (next) {
-                if (next.kind === 'talk' && next.targetNpc) {
-                    const [x, z] = npcPos(next.targetNpc, false);
-                    g = { label: npcName(next.targetNpc), x, z };
-                } else if (next.pointId) {
-                    const [x, z] = pointXZ(next.pointId)[0] ?? [0, 0];
-                    g = { label: POINT_COPY[next.pointId]?.label ?? next.title, x, z };
-                }
-            }
+            const it = next && questInteractTarget(next);
+            if (it) g = { label: it.label, x: it.x, z: it.z };
         } else if (phase === 'feast') {
             g = CAKE_GUIDE;
         }
         setGuide(g);
         return () => setGuide(null);
-    }, [phase, lettersReady, lettersSent, deliveredLen, acceptedLen]);
+    }, [phase, lettersReady, lettersSent, deliveredLen, acceptedLen, picked, collected]);
 
     /* ── 屏幕提示 + 黑屏过渡的定时清理 ─────────────────────────────── */
     useEffect(() => {
@@ -328,12 +325,11 @@ export function GameLayer() {
             <CollectProps visible={showPoints} picked={HIDE_TAKEN ? picked : undefined} />
             <FlowerClusters />
 
-            {/* 站姿 NPC（委托阶段）与坐姿 NPC（宴会阶段）—— 同一个组件、两套烘焙参数，
-                所以用 `key` 强制重挂。`?npcpose=stand|npclayout=ring` 见 NpcCrowd 头注释。
+            {/* 站姿与坐姿共享资源边界；只有内部的烘焙组件按阶段换 key。
                 ★ `spots` 必须传：它和下面 `GameInteract` 注册的互动点坐标是**同一份数组**，
                   不传的话 `NpcCrowd` 会自己跑一套黄金角散点，互动点就飘到十米外去了。 */}
-            {showStandNpc && <NpcCrowd key="npc-stand" visible pose="stand" layout="ring" spots={standSpots()} />}
-            {showFeast && <NpcCrowd key="npc-sit" visible pose="sit" layout="table" spots={seatSpots2()} />}
+            {(showStandNpc || showFeast) &&
+                <VenueNpcCrowd sit={showFeast} spots={showFeast ? seatSpots2() : standSpots()} />}
 
             {/* 长桌 + 蛋糕（宴会阶段；缺省就在场，用 visible 控） */}
             <Banquet visible={showFeast} />
@@ -761,6 +757,8 @@ if (typeof window !== 'undefined') {
             if (!c) return false;
             c.position.x = x;
             c.position.z = z;
+            markTeleport(c.userData?.locomotion);
+            clearNearest();
             return true;
         },
         /* 读玩家当前坐标/朝向 —— 验收任务15「初始化要把人传回出生点」需要，

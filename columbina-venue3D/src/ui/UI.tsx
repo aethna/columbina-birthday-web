@@ -3,6 +3,8 @@ import { LoadingScreen } from "./LoadingScreen";
 import AudioButton from "./AudioButton";
 import { MiniMap } from "./MiniMap";
 import { WorldMap } from "./WorldMap";
+import { RailPanel } from './RailPanel';
+import { useRailPanel } from '../core/world/railPanel';
 import { QuestList } from "./QuestList";
 import { InteractHint } from "./InteractHint";
 import { DialogBox } from "./DialogBox";
@@ -18,6 +20,7 @@ import { input } from "../core/input/controls";
 export function UI() {
     const isMobile = useGameStore((state) => state.isMobile);
     const isControlEnabled = useGameStore((state) => state.isControlEnabled);
+    const riding=useRailPanel(s=>s.riding);
 
     return (
         <div style={{
@@ -38,10 +41,11 @@ export function UI() {
 
             {/* ★ M 键大地图（用户 m01512）。整张图按种子函数烘出来，进游戏就是完整的。 */}
             <WorldMap />
+            <RailPanel />
 
             {/* ★ 右侧任务列表（用户 m02541：「右侧新增任务列表，任务名为写邀请函」）。
                 挂最外层：任务进度跟 isControlEnabled 无关，载入/过场时也该在。 */}
-            <QuestList />
+            {!riding && <QuestList />}
 
             {/* ★ 屏幕底部的「按 F」互动提示。数据源是 `core/game/interact.ts` 的
                 `interactState`（每帧被写），组件用 rAF 自己读，只在目标变化时 setState。 */}

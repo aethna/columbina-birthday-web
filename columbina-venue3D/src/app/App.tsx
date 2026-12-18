@@ -1,7 +1,11 @@
-import { Environment, PerformanceMonitor } from "@react-three/drei";
+import { Environment } from "@react-three/drei";
+import { FramePacer, RenderScale, initialScale, qualityProfile, samplePlan } from '../core/quality';
+import { protectLateDisposal } from '../core/r182Cleanup';
+import { Soundtrack } from '../ui/AudioButton';
 import { LevaWrapper, AudioManager, KeyboardMapper } from "@core";
 import { Canvas, useLoader, useThree } from "@react-three/fiber";
-import { useEffect, Suspense, useMemo, useState } from "react";
+import { Component, useEffect, Suspense, type ReactNode } from "react";
+import { releaseBasisLoader } from '@core/hooks/useKTX2Texture';
 import { DirectionalLight } from "../components/DirectionalLight";
 import { WebGPURenderer } from "three/webgpu";
 import Effects from "../components/Effects/Effects";
@@ -10,7 +14,6 @@ import { CameraViewControl } from "../components/camera/CameraViewControl";
 import { DeviceDetector } from "../core/utils/DeviceDetector";
 import { UI } from "../ui/UI";
 import { WorldController } from "../components/WorldController";
-import { createContext } from "react";
 import * as THREE from "three/webgpu";
 import { input, keyBindings } from "../core/input/controls";
 import { CursorKey } from "../core/input/CursorKey";
@@ -55,12 +58,12 @@ useLoader.preload(AudioLoader,
         '/audio/fs_grass5.mp3']);
 
 /* ===== 验收机位（URL 参数，保证截图可复现） =====
- * ?dpr=1         锁定像素比 —— 同时关掉 PerformanceMonitor 自适应（它会让 dpr 每帧漂移，截图不可复现）
+ * ?dpr=1         锁定像素比并关掉自适应缩放
  * ?cam=x,y,z     固定机位（给了它就不挂 CameraViewControl，改由 StaticLook 定视点）
  * ?look=x,y,z    固定视点
  * ?fov=52        视场角
  */
-const FIX_DPR = QS.get('dpr') === null ? null : QNUM('dpr', 1);
+const FIX_DPR = QNUM('dpr',0)>0 ? QNUM('dpr') : null;
 const FIX_CAM = QS.get('cam') ? QVEC('cam', [20, 20, 30]) : null;
 const FIX_LOOK = QVEC('look', [0, 0, 0]);
 const FIX_FOV = QNUM('fov', 45);
@@ -81,6 +84,14 @@ function StaticLook({ target }: { target: [number, number, number] }) {
         camera.updateMatrixWorld(true);
     }, [camera, target]);
     return null;
+}
+
+/** 仅装饰性资源可局部失败；不吞掉世界、主角或渲染管线的错误。 */
+class OptionalAsset extends Component<{name:string; children:ReactNode}> {
+    state={failed:false};
+    static getDerivedStateFromError() { return {failed:true}; }
+    componentDidCatch(error:Error) { console.warn(`[optional:${this.props.name}]`, error); }
+    render() { return this.state.failed ? null : <Suspense fallback={null}>{this.props.children}</Suspense>; }
 }
 
 /** 诊断钩子：把 scene / renderer / camera 挂到 window.__dsh，供无头截图脚本 --eval 读取。
@@ -113,7 +124,7 @@ function Diag() {
             }
         });
         w.__dsh = {
-            THREE, scene, gl, camera,
+            THREE, scene, gl, camera, quality: qualityProfile,
             counts: () => counts,
             env: () => (scene.environment ? (scene.environment as any).name || 'yes' : 'none'),
             lights: () => lights,
@@ -121,42 +132,66 @@ function Diag() {
             render: () => gl.info?.render ?? null,
         };
         console.log('[dsh] diag ready');
+        return () => {
+            if(w.__dsh?.gl===gl) { delete w.__dsh; delete w.__dshProbe; }
+            // StrictMode 在同一个 tick 内重挂；只有真正卸载后才终止 worker。
+            queueMicrotask(()=>{if(w.__dsh?.gl!==gl) releaseBasisLoader(gl);});
+        };
     }, [scene, gl, camera]);
     return null;
 }
 
+const startScale = () => initialScale(qualityProfile, innerWidth, innerHeight, FIX_DPR);
+
+function FrameDriver() {
+    const advance = useThree(s => s.advance);
+    const setDpr = useThree(s => s.setDpr);
+    const clock = useThree(s => s.clock);
+    useEffect(() => {
+        const cap = qualityProfile.maxFrameRate;
+        const pacer = new FramePacer(cap);
+        const makeScale = () => new RenderScale(startScale(), cap, FIX_DPR !== null);
+        let scale = makeScale(), id = 0;
+        const resize = () => { scale=makeScale(); setDpr(scale.value); };
+        const tick = (now:number) => {
+            if (document.hidden || useGameStore.getState().gpuError) return;
+            const dt = pacer.tick(now);
+            if (dt !== null) {
+                const prev = scale.value;
+                if (useGameStore.getState().isGameStarted) scale.observe(dt*1000);
+                if (prev !== scale.value) setDpr(scale.value);
+                // R3F 9.8 的 never 模式以秒做差。只推进本画布，不接管全局 rAF。
+                try { advance(clock.elapsedTime + dt, true); }
+                catch (e) {
+                    console.error('[render]',e);
+                    useGameStore.getState().setGpuError('RESOURCE');
+                    return;
+                }
+            }
+            id=requestAnimationFrame(tick);
+        };
+        const visibility=()=>{
+            cancelAnimationFrame(id); pacer.pause();
+            if (!document.hidden) id=requestAnimationFrame(tick);
+        };
+        visibility();
+        document.addEventListener('visibilitychange',visibility);
+        window.addEventListener('resize',resize);
+        return ()=>{
+            cancelAnimationFrame(id);
+            document.removeEventListener('visibilitychange',visibility);
+            window.removeEventListener('resize',resize);
+        };
+    }, [advance, clock, setDpr]);
+    return null;
+}
+
 export default function App() {
-    const [dpr, setDpr] = useState(FIX_DPR ?? 1);
 
     const toggleCameraMode = useGameStore((state) => state.toggleCameraMode);
     const setGpuError = useGameStore((state) => state.setGpuError);
     const setAudioListener = useGameStore((state) => state.setAudioListener);
     const gpuError = useGameStore((state) => state.gpuError);
-
-    // Check WebGPU support on mount
-    useEffect(() => {
-        const checkWebGPU = async () => {
-            if (!navigator.gpu) {
-                setGpuError("WEBGPU NOT SUPPORTED");
-                console.error("WebGPU is not supported in this browser");
-                return;
-            }
-            try {
-                const adapter = await navigator.gpu.requestAdapter();
-                if (!adapter) {
-                    setGpuError("NO GPU ADAPTER FOUND");
-                    console.error("No GPU adapter found");
-                    return;
-                }
-                console.log('WebGPU initialized successfully');
-                setGpuError(null); // Clear any previous errors
-            } catch (e) {
-                setGpuError("GPU INIT FAILED");
-                console.error("WebGPU initialization failed:", e);
-            }
-        };
-        checkWebGPU();
-    }, [setGpuError]);
 
     useShortcut('c', () => {
         toggleCameraMode();
@@ -189,62 +224,62 @@ export default function App() {
                     far: 200,
                     position: FIX_CAM ?? [20, 20, 30]
                 }}
-                gl={(canvas) => {
+                frameloop="never"
+                gl={async (canvas) => {
                     const renderer = new WebGPURenderer({
                         ...canvas as any,
                         powerPreference: "high-performance",
-                        antialias: true,
+                        antialias: samplePlan(qualityProfile, QNUM).canvas,
                         alpha: true,
                     });
                     renderer.setClearColor('#000000');
                     renderer.autoClear = true;
                     // renderer.inspector = new Inspector();
-                    renderer.sortObjects = false;
-
-                    return renderer.init().then(() => renderer);
+                    renderer.setOpaqueSort((a:{object:THREE.Object3D}, b:{object:THREE.Object3D}) =>
+                        Number(a.object.name==='terrain')-Number(b.object.name==='terrain'));
+                    renderer.setTransparentSort(()=>0);
+                    try {
+                        await renderer.init();
+                        protectLateDisposal(renderer, THREE.REVISION);
+                        const {device,isWebGPUBackend}=renderer.backend;
+                        if (!isWebGPUBackend || !device || device.limits.maxStorageBufferBindingSize < qualityProfile.grassAxis**2*64) {
+                            throw Error('Native WebGPU storage unavailable');
+                        }
+                        device.lost.then(({reason}:{reason:string})=>{
+                            if (reason!=='destroyed') setGpuError('LOST');
+                        });
+                        device.addEventListener('uncapturederror',({error}:{error:Error})=>{
+                            if (error.constructor.name==='GPUOutOfMemoryError') setGpuError('OOM');
+                        });
+                    } catch (err) {
+                        console.error('[WebGPU]',err);
+                        setGpuError('INIT');
+                        if (renderer.hasInitialized()) renderer.dispose();
+                        throw err;
+                    }
+                    return renderer;
                 }}
-                dpr={dpr}
+                dpr={startScale()}
             >
-                <AudioManager onListenerCreated={setAudioListener} />
+                <FrameDriver />
+                <OptionalAsset name="audio">
+                    <AudioManager onListenerCreated={setAudioListener} />
+                    <Soundtrack />
+                </OptionalAsset>
                 <Diag />
-
-                {FIX_DPR === null && (
-                    /* ★★★ 「98% GPU 占用」的元凶就在这三行（用户 m02901）。
-                       `PerformanceMonitor` 的 `bounds` 是**目标帧率区间**，不是分辨率的上下限：
-                         · fps > bounds[1] ⇒ 调**高** dpr（`onChange` 收到 factor↑）
-                         · fps < bounds[0] ⇒ 调**低** dpr
-                       原来是 `bounds={() => [28, 32]}` ⇒ **它会把分辨率一路推到 fps 掉到
-                       28~32 为止**。在 RTX 40 上就是 1→2（2800×1760）然后锁在 78 fps、
-                       帧时间 12.8 ms，GPU 打满 —— 等于「故意把机器压到 30 帧」。
-                       （实测：dpr 1 = 1400×880 = 8.3 ms/120 fps；dpr 2 = 2800×1760 = 12.8 ms/78 fps。）
-
-                       现在改成**只做帧率保护、永不超采样**：
-                         · 目标区间 [50, 58]，够 58 就不再往上推；
-                         · `onChange` 里把 dpr 夹在 [0.75, 1.0] —— 弱显卡会自动降分辨率保帧率，
-                           强显卡（本机）就停在 dpr 1，GPU 有一半余量。
-                       想手动要 4K 级画面就加 `?dpr=2`（此时这个监控器整个不挂）。 */
-                    <PerformanceMonitor
-                        bounds={() => [50, 58]}
-                        onFallback={() => setDpr(0.75)}
-                        onChange={({ factor }) => {
-                            const targetDpr = Math.min(1.0, Math.max(0.75, 1 + 0.5 * factor));
-                            setDpr(targetDpr);
-                        }}
-                    />
-                )}
 
                 <WorldController />
 
-                <Suspense fallback={null}>
-                    <color attach="background" args={['#000000']} />
-                    {FIX_CAM
-                        ? <StaticLook target={FIX_LOOK} />
-                        : <CameraViewControl />}
+                <color attach="background" args={['#000000']} />
+                {FIX_CAM ? <StaticLook target={FIX_LOOK} /> : <CameraViewControl />}
+                <DirectionalLight />
+                <OptionalAsset name="environment">
                     <Environment
                         files="/textures/potsdamer_platz_1k_nb.hdr"
                         environmentIntensity={0.5}
                     />
-                    <DirectionalLight />
+                </OptionalAsset>
+                <Suspense fallback={null}>
                     {/* 后处理只挂一条：缺省 PostFX（由 WorldController 内部挂载），
                         `?pple=1` 才换回旧链 —— 理由见文件头部 LEGACY_PP 的长注释。
                         ⚠️ 两条同时挂会让场景每帧渲两遍、且后跑的覆盖先跑的色调映射。 */}
