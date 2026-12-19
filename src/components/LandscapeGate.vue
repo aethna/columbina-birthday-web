@@ -1,9 +1,9 @@
 <template>
   <Transition name="lgate">
-    <div v-if="show" class="lgate" role="alertdialog" aria-modal="true" aria-label="建议横屏浏览">
+    <div v-if="show" class="lgate" role="alertdialog" aria-modal="true" :aria-label="t('建议横屏浏览')">
       <button class="lgate-skip" type="button" @click="dismiss">
         <span class="x" aria-hidden="true">✕</span>
-        <span>继续竖屏浏览</span>
+        <span>{{ t('继续竖屏浏览') }}</span>
       </button>
 
       <div class="lgate-body">
@@ -13,7 +13,7 @@
           <path class="ring" d="M22 60a38 38 0 0 1 34-37.8" />
           <path class="tip" d="M54 10l14 12-16 6z" />
         </svg>
-        <p class="lgate-text">为了更好的浏览体验，请将设备横过来</p>
+        <p class="lgate-text">{{ t('为了更好的浏览体验，请将设备横过来') }}</p>
       </div>
     </div>
   </Transition>
@@ -21,6 +21,11 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { createScrollLock } from '../composables/useScrollLock'
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
+const { setLocked, unlock } = createScrollLock()
 
 /* 会话级开关：横屏进入 / 转到横屏 / 手动关闭 → 本次进入网站不再提示（刷新页面才重置） */
 let dismissedInSession = false
@@ -51,17 +56,14 @@ function evaluate() {
 
 /* 提示期间锁住页面滚动；另外显示满 3 秒自动关闭——用户不理会时不必手动点 */
 const AUTO_DISMISS_MS = 3000
-let savedOverflow = ''
 let autoTimer = null
 watch(show, (value) => {
-  const body = document.body
+  setLocked(value)
   if (value) {
-    savedOverflow = body.style.overflow
-    body.style.overflow = 'hidden'
     autoTimer = setTimeout(() => { autoTimer = null; dismiss() }, AUTO_DISMISS_MS)
-  } else {
-    body.style.overflow = savedOverflow
-    if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
+  } else if (autoTimer) {
+    clearTimeout(autoTimer)
+    autoTimer = null
   }
 })
 
@@ -89,7 +91,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   removeListeners()
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
-  if (show.value) document.body.style.overflow = savedOverflow
+  unlock()
 })
 </script>
 

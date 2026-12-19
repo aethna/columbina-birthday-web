@@ -3,32 +3,33 @@
     <div class="hero-top" ref="topRef">
       <div class="hero-top-inner">
         <h1 class="title" ref="titleRef">
-          <img class="title-logo" :src="heroLogo" alt="新月再梦听羽生 · 哥伦比娅生日会" draggable="false" />
+          <img class="title-logo" :src="heroLogo" :alt="t('新月再梦听羽生 · 哥伦比娅生日会')" draggable="false" />
         </h1>
-        <div class="flourish">愿此月夜，献予哥伦比娅</div>
+        <div class="flourish">{{ t('愿此月夜，献予哥伦比娅') }}</div>
       </div>
     </div>
     <div class="countdown" id="countdown" ref="countdownRef" v-show="!done">
-      <div class="cd-item"><div class="cd-num" id="cd-d">{{ d }}</div><div class="cd-label">天</div></div>
+      <div class="cd-item"><div class="cd-num" id="cd-d">{{ d }}</div><div class="cd-label">{{ t('天') }}</div></div>
       <div class="cd-sep">·</div>
-      <div class="cd-item"><div class="cd-num" id="cd-h">{{ h }}</div><div class="cd-label">时</div></div>
+      <div class="cd-item"><div class="cd-num" id="cd-h">{{ h }}</div><div class="cd-label">{{ t('时') }}</div></div>
       <div class="cd-sep">·</div>
-      <div class="cd-item"><div class="cd-num" id="cd-m">{{ m }}</div><div class="cd-label">分</div></div>
+      <div class="cd-item"><div class="cd-num" id="cd-m">{{ m }}</div><div class="cd-label">{{ t('分') }}</div></div>
       <div class="cd-sep">·</div>
-      <div class="cd-item"><div class="cd-num" id="cd-s">{{ s }}</div><div class="cd-label">秒</div></div>
+      <div class="cd-item"><div class="cd-num" id="cd-s">{{ s }}</div><div class="cd-label">{{ t('秒') }}</div></div>
     </div>
-    <div class="cd-done" id="cdDone" ref="doneRef" v-show="done">☾ 生日会已经开始 ❋</div>
-    <div class="scroll-hint" ref="hintRef"><div class="scroll-hint-inner">↓向 下↓<br><span class="line"></span></div></div>
+    <div class="cd-done" id="cdDone" ref="doneRef" v-show="done">{{ t('☾ 生日会已经开始 ❋') }}</div>
+    <div class="scroll-hint" ref="hintRef"><div class="scroll-hint-inner">{{ t('↓向 下↓') }}<br><span class="line"></span></div></div>
   </header>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import heroLogoZh from '../assets/hero-logo-cn.png'
-import { isEnglish } from '../i18n.js'
+import { useI18n } from '../i18n.js'
 import { useCountdown } from '../composables/useCountdown'
 
-const heroLogo = isEnglish ? './english-logo.png' : heroLogoZh
+const { t, isEnglish, locale } = useI18n()
+const heroLogo = computed(() => (isEnglish.value ? './english-logo.png' : heroLogoZh))
 
 /* 标题：cover 映射动态定位（基于 4096×2304 原图） */
 const ORIG_W = 4096, ORIG_H = 2304
@@ -64,10 +65,10 @@ function alignHint() {
   const hint = hintRef.value
   const hero = heroRef.value
   if (!hint || !hero) return
-  const ref = (cd && cd.offsetWidth > 0) ? cd : doneEl
-  if (!ref) return
+  const refEl = (cd && cd.offsetWidth > 0) ? cd : doneEl
+  if (!refEl) return
   const hr = hero.getBoundingClientRect()
-  const rr = ref.getBoundingClientRect()
+  const rr = refEl.getBoundingClientRect()
   hint.style.left = (rr.left - hr.left + rr.width / 2) + 'px'
 }
 
@@ -75,6 +76,9 @@ function onResize() {
   placeTitle()
   alignHint()
 }
+
+/* 切换语言后倒计时宽度会变化，重新对齐底部提示 */
+watch(locale, () => nextTick(onResize))
 
 onMounted(() => {
   placeTitle()

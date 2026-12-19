@@ -1,9 +1,15 @@
 <template>
   <footer id="contact">
-    <div class="mark">新月再梦听羽生 <i>❋</i> 哥伦比娅生日企划</div>
-    <div class="note">本企划为玩家自发组织的粉丝企划，与原神官方无关，不得用于任何商业用途。<br>「哥伦比娅」角色版权归米哈游所有。</div>
+    <div class="mark">{{ t('新月再梦听羽生') }} <i>❋</i> {{ t('哥伦比娅生日企划') }}</div>
+    <div class="note">{{ t('本企划为玩家自发组织的粉丝企划，与原神官方无关，不得用于任何商业用途。') }}<br>{{ t('「哥伦比娅」角色版权归米哈游所有。') }}</div>
   </footer>
 </template>
+
+<script setup>
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
+</script>
 
 <style scoped>
 /* ---------- 页脚 ---------- */

@@ -2,33 +2,31 @@
   <section>
     <div class="wrap">
       <div class="eyebrow reveal">Works</div>
-      <h2 class="reveal">企划内容</h2>
-      <p class="lead reveal">以下产出将于生日当天（1月14日）一同公开。</p>
+      <h2 class="reveal">{{ t('企划内容') }}</h2>
+      <p class="lead reveal">{{ t('以下产出将于生日当天（1月14日）一同公开。') }}</p>
       <div class="works">
-        <div class="work reveal">
-          <div class="icon">✏️</div>
-          <h3>手书</h3>
-          <span class="tag">筹备中</span>
-        </div>
-        <div class="work reveal">
-          <div class="icon">🕊️</div>
-          <h3>音乐</h3>
-          <span class="tag">筹备中</span>
-        </div>
-        <div class="work reveal">
-          <div class="icon">🎬</div>
-          <h3>MMD</h3>
-          <span class="tag">筹备中</span>
-        </div>
-        <div class="work reveal">
-          <div class="icon">❋</div>
-          <h3>其他</h3>
-          <span class="tag">筹备中</span>
+        <div v-for="w in WORKS" :key="w.title" class="work reveal">
+          <div class="icon">{{ w.icon }}</div>
+          <h3>{{ t(w.title) }}</h3>
+          <span class="tag">{{ t(w.status) }}</span>
         </div>
       </div>
     </div>
   </section>
 </template>
+
+<script setup>
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
+
+const WORKS = [
+  { icon: '✏️', title: '手书', status: '筹备中' },
+  { icon: '🕊️', title: '音乐', status: '筹备中' },
+  { icon: '🎬', title: 'MMD', status: '筹备中' },
+  { icon: '❋', title: '其他', status: '筹备中' },
+]
+</script>
 
 <style scoped>
 /* ---------- 产出 ---------- */

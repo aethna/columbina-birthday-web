@@ -4,18 +4,13 @@
       <div class="play reveal">
         <div class="play-main">
           <div class="eyebrow">Play</div>
-          <h2>与哥伦比娅一起玩游戏</h2>
-          <p>「梦境游廊」已经开启——陪她穿过云隙、踏过月岩，或在月色里落下一枚棋子。</p>
+          <h2>{{ t('与哥伦比娅一起玩游戏') }}</h2>
+          <p>{{ t('「梦境游廊」已经开启——陪她穿过云隙、踏过月岩，或在月色里落下一枚棋子。') }}</p>
           <div class="chips">
-            <span>云隙轻歌</span>
-            <span>无尽巡游</span>
-            <span>月亮棋</span>
-            <span>星月五子棋</span>
-            <span>提瓦特战力党</span>
-            <span>娅娅猫向前冲</span>
+            <span v-for="g in GAMES" :key="g">{{ t(g) }}</span>
           </div>
-          <a class="play-btn" href="./game/index.html" @click.prevent="$emit('play')">
-            与哥伦比娅一起玩游戏 <span class="arr">↗</span>
+          <a class="btn play-btn" href="./game/index.html" @click.prevent="$emit('play')">
+            {{ t('与哥伦比娅一起玩游戏') }} <span class="arr">↗</span>
           </a>
         </div>
         <div class="play-art" aria-hidden="true">
@@ -29,8 +24,21 @@
 </template>
 
 <script setup>
+import { useI18n } from '../i18n'
+
 /* 点击交给 App 做登录门禁：未登录先去登录页，登录了再跳游戏页 */
 defineEmits(['play'])
+
+const { t } = useI18n()
+
+const GAMES = [
+  '云隙轻歌',
+  '无尽巡游',
+  '月亮棋',
+  '星月五子棋',
+  '提瓦特战力党',
+  '娅娅猫向前冲',
+]
 </script>
 
 <style scoped>
@@ -56,15 +64,8 @@ defineEmits(['play'])
   border:1px solid var(--line);border-radius:99px;padding:5px 14px;
   background:rgba(157,184,232,.06);
 }
-.play-btn{
-  display:inline-flex;align-items:center;gap:10px;padding:15px 40px;border-radius:99px;
-  font-family:var(--serif);font-size:16px;letter-spacing:.16em;color:var(--bg);
-  background:linear-gradient(135deg,var(--gold),#f0d9a8);text-decoration:none;
-  box-shadow:0 8px 34px rgba(230,200,138,.28);transition:transform .35s,box-shadow .35s;
-}
-.play-btn:hover{transform:translateY(-3px);box-shadow:0 14px 44px rgba(230,200,138,.4)}
-.play-btn .arr{transition:transform .35s}
-.play-btn:hover .arr{transform:translate(4px,-2px)}
+.play-btn{padding:15px 40px;letter-spacing:.16em}
+.play-btn:hover:not(:disabled) .arr{transform:translate(4px,-2px)}
 /* 装饰月轮 */
 .play-art{position:relative;justify-self:center;width:100%;max-width:200px;aspect-ratio:1/1;display:grid;place-items:center}
 .play-art .ring{position:absolute;inset:0;border:1px solid rgba(157,184,232,.22);border-radius:50%;animation:spin 22s linear infinite}
