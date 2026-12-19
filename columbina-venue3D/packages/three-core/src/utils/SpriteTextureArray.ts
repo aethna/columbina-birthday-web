@@ -22,7 +22,7 @@ function sourceToImage(source: TextureSource): Promise<HTMLImageElement | ImageB
   if (source instanceof HTMLImageElement) return Promise.resolve(source)
   if (source instanceof ImageBitmap) return Promise.resolve(source)
   if (source instanceof HTMLCanvasElement) return Promise.resolve(source)
-  if (source instanceof Blob || source instanceof File) return createImageBitmap(source)
+  if (source instanceof Blob) return createImageBitmap(source) // File extends Blob
   if (typeof source === 'string') return loadImage(source)
   return Promise.reject(new TypeError('Unsupported texture source'))
 }
@@ -76,7 +76,9 @@ export class SpriteTextureArray {
 
     const pixels = this.ctx.getImageData(0, 0, this.width, this.height).data
     const offset = layer * this.width * this.height * 4
-    this.texture.image.data.set(pixels, offset)
+    const data = this.texture.image.data
+    if (!data) throw new Error('Sprite texture storage unavailable')
+    data.set(pixels, offset)
     this.texture.addLayerUpdate(layer)
     this.texture.needsUpdate = true
 

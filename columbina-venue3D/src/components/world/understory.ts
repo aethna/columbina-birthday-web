@@ -1,4 +1,3 @@
-// @ts-expect-error The installed WebGPU entry point has no type declarations.
 import { Color, Frustum, Matrix4, Sphere, StorageInstancedBufferAttribute, type Camera, type InstancedMesh, type MeshStandardMaterial } from 'three/webgpu';
 
 const sunTint=new Color('#8b8175');

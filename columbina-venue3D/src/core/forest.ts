@@ -589,7 +589,7 @@ function pcg(a: number, b: number, c: number): number {
 }
 
 /** 世界高度在场点上的梯度模长（用来拒绝陡坡）。中心差分，步长 1.6 m。 */
-function slopeAt(x: number, z: number, h0: number): number {
+function slopeAt(x: number, z: number): number {
     const d = 1.6;
     const dx = (worldHeightCPU(x + d, z) - worldHeightCPU(x - d, z)) / (2 * d);
     const dz = (worldHeightCPU(x, z + d) - worldHeightCPU(x, z - d)) / (2 * d);
@@ -646,7 +646,7 @@ function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: 
                 if (L.leafy && nearInteraction(x,z)) continue;
 
                 const y = worldHeightCPU(x, z);
-                if (L.maxSlope > 0 && slopeAt(x, z, y) > L.maxSlope) continue;
+                if (L.maxSlope > 0 && slopeAt(x, z) > L.maxSlope) continue;
 
                 const r3 = pcg(seed + L.id * 4321, wgi, wgj);
                 const r4 = pcg(seed + L.id * 6151, wgi, wgj);

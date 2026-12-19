@@ -84,13 +84,14 @@ import * as THREE from 'three';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { QNUM, QSTR } from '../../core/utils/query';
+import { QNUM } from '../../core/utils/query';
 import { hash01 } from '../../core/venueRing';
 import { BANQUET_XZ } from '../../core/game/layout';
 import { mountBanquet } from '../../core/world/banquetCollision';
 import { useGameStore2 } from '../../core/game/questStore';
 import { QUESTS } from '../../core/game/copy';
 import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
+import { normalizeBanquetWood } from './banquetMaterials';
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 1. URL 开关与几何常量
@@ -831,6 +832,12 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
     const tpl = await getAsset(loader, TABLE_URL, sb);
     if (tpl) {
         prepMaterials(tpl, EMIS);
+        tpl.traverse((o: THREE.Object3D) => {
+            if (!(o as THREE.Mesh).isMesh) return;
+            const mesh = o as THREE.Mesh;
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) normalizeBanquetWood(mat as THREE.MeshStandardMaterial);
+        });
         const c = tpl.clone(true);
         /* 归一化后「直径 : 高 = 1.393 : 1」⇒ 要 ⌀4.8 且高 0.78 只能分开缩
          * （等比缩到 0.78 直径只剩 1.09 m，坐不下 16 人；等比缩到 ⌀4.8 则桌高

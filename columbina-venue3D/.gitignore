@@ -7,3 +7,6 @@ dist
 public/
 src/assets/
 /build/flightMesh.json
+/assets-1.81.json
+/verify-assets.mjs
+/部署说明.txt

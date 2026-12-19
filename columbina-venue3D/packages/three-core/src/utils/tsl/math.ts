@@ -6,7 +6,6 @@ import {
   dot,
   select,
   pow,
-  clamp,
   mix,
   step,
 } from "three/tsl";
@@ -95,4 +94,3 @@ export function getRandomVectorInsideSphere(radius: number): THREE.Vector3 {
   vector.normalize().multiplyScalar(Math.random() * radius);
   return vector;
 }
-

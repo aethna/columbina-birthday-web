@@ -36,7 +36,6 @@ const LIGHT_RADIUS = Math.hypot(0, 2, 5);
  *  这里取 0.14 是「压到能看但不失真的」美术值（会场夜间月光是 1.9、正午 2.2），
  *  相当于把月球之夜压暗约 13 倍，再让浦肯野漂移把色相拽到冷蓝（见 Terrain 的 colorNode）。 */
 const VACUUM_COLOR = new THREE.Color('#6f8fc4')
-const VACUUM_INTENSITY = 0.14
 
 /* ★★ 「月面白天没有天空补光」的切除比例（`?moonamb=`）。
  *

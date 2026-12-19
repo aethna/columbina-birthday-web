@@ -11,7 +11,7 @@ export interface UploadQueueState {
 /**
  * Global queue to throttle GPU uploads and prevent PCIe saturation.
  */
-export const useUploadQueue = create<UploadQueueState>((set, get) => ({
+export const useUploadQueue = create<UploadQueueState>((set) => ({
   uploadQueue: [],
   currentUploader: null,
 

@@ -3,10 +3,8 @@ import { useGLTF } from '@react-three/drei';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import * as THREE from 'three/webgpu';
 import { Fn, vec3, vec4, float, positionLocal, modelWorldMatrix, cameraViewMatrix, cameraProjectionMatrix, oneMinus, texture, uv } from 'three/tsl';
-import { getTerrainHeight } from '../../../core/shaders/terrainHelpers';
 /* ★ 世界高度（分区版）：与 `core/worldRegions.ts` 是同一套公式的两份实现 */
 import { getWorldHeight } from '../../../core/shaders/worldHeight';
-import { uTerrainAmp, uTerrainFreq, uTerrainSeed } from '../../../core/shaders/uniforms';
 import { BODY_MESH_NAMES, BODY_TEXTURE_PATHS, DETAIL_TEXTURE_PATHS, MODEL_PATHS } from '../config';
 import { useKTX2Texture } from '@core';
 

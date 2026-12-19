@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import * as THREE from "three/webgpu";
 import { useGameStore } from "../../core/store/gameStore";
 import { useRoseUniforms } from "./hooks/useRoseUniforms";
@@ -8,8 +8,6 @@ import { useFrame } from "@react-three/fiber";
 import { RoseLOD } from "./RoseLOD";
 import { DEFAULT_ROSE_LOD_CONFIG } from "./core/config";
 import type { RoseLODConfig } from "./core/config";
-
-import { gameEvents } from "../../core/events";
 
 export default function Rose({ 
     count, 
@@ -26,7 +24,7 @@ export default function Rose({
     const { uniforms, config } = useRoseUniforms()
     const { lodBuffers, isLoading } = useRoseLODLoader(count, lodConfig)
 
-    const { vatData, spawn } = useRoseCompute(count, lodBuffers, uniforms.compute)
+    const { vatData } = useRoseCompute(count, lodBuffers, uniforms.compute)
 
     useFrame(() => {
         if (!characterRef?.current) return

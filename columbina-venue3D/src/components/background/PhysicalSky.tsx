@@ -42,9 +42,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three/webgpu';
 import { Fn, float, vec4 } from 'three/tsl';
-// @ts-expect-error three 的 examples 没有随包发 .d.ts（node_modules/three 只有 build/*.js）
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { QNUM } from '../../core/utils/query';
 import { uSunDir, uStarIntensity } from '../../core/shaders/uniforms';

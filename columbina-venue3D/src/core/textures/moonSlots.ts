@@ -1,6 +1,4 @@
-// @ts-expect-error Three r182 ships these runtime entry points without declarations.
 import {DataTexture, LinearFilter, RepeatWrapping, SRGBColorSpace, type Texture} from 'three/webgpu';
-// @ts-expect-error See above.
 import {texture, uniform} from 'three/tsl';
 
 type Scan = {albedo:Texture; normal:Texture};

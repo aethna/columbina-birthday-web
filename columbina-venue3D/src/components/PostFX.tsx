@@ -48,10 +48,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
-import { float, Fn, If, int, pass, rtt, uniform, vec3, vec4 } from 'three/tsl';
-// @ts-expect-error three 的 examples 没有随包发 .d.ts
+import { float, Fn, If, int, mix, pass, rtt, uniform, vec3, vec4 } from 'three/tsl';
+import { moon, MOON_LAYER } from '../core/world/moonPanel';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-// @ts-expect-error three 的 examples 没有随包发 .d.ts
 import { radialBlur } from 'three/addons/tsl/display/radialBlur.js';
 import { QNUM } from '../core/utils/query';
 import { uSunColor, uSunDir } from '../core/shaders/uniforms';
@@ -196,6 +195,19 @@ export function PostFX() {
     }, [gl, scene, camera, raysCenter, raysWeight]);
 
     const activePipeline = useRef<typeof pp>(null);
+    // The second pass is only drawn during the two five-second fades. The
+    // passenger, boat, ribbon and stars are present in both images.
+    const crossing = useMemo(() => {
+        const layers = new THREE.Layers(); layers.set(MOON_LAYER);
+        const samples=samplePlan(qualityProfile,QNUM).scene;
+        const full = pass(scene, camera,{samples}), sky = pass(scene, camera,{samples});
+        sky.setLayers(layers);
+        const weight = uniform(0);
+        const pipeline = new THREE.PostProcessing(gl);
+        pipeline.outputNode = mix(full.getTextureNode('output'), sky.getTextureNode('output'), weight);
+        return { pipeline, weight, dispose(){ pipeline.dispose(); full.dispose(); sky.dispose(); } };
+    }, [gl, scene, camera]);
+    useEffect(() => () => crossing.dispose(), [crossing]);
     useEffect(() => {
         activePipeline.current = pp;
         return () => {
@@ -254,14 +266,24 @@ export function PostFX() {
                z > 1 = 太阳在镜头背后。 */
             (window as any).__rays = { x: +sx.toFixed(4), y: +sy.toFixed(4), w: +raysWeight.value.toFixed(4), z: +probe.z.toFixed(3) };
         }
-        if (pp) {
-            if (pp.raysInput) {
-                const raysVisible = raysWeight.value > 0;
-                pp.raysInput.autoUpdate = raysVisible;
-                pp.raysInput.textureNeedsUpdate = raysVisible;
-            }
-            pp.pipeline.render();
-        } else gl.render(scene, camera);
+        const dark=moon.dark;
+        if (dark>0 && dark<1) {
+            crossing.weight.value=dark;
+            crossing.pipeline.render();
+            return;
+        }
+        const mask=camera.layers.mask;
+        if (dark===1) camera.layers.set(MOON_LAYER);
+        try {
+            if (pp) {
+                if (pp.raysInput) {
+                    const raysVisible = raysWeight.value > 0;
+                    pp.raysInput.autoUpdate = raysVisible;
+                    pp.raysInput.textureNeedsUpdate = raysVisible;
+                }
+                pp.pipeline.render();
+            } else gl.render(scene, camera);
+        } finally { camera.layers.mask=mask; }
     }, 1);
 
     return null;

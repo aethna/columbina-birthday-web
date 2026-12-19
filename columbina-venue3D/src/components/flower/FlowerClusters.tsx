@@ -601,7 +601,7 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
         console.warn('[flower-clusters] glb 网格没有材质，本次不摆花丛');
         return null;
     }
-    const mat = (srcMat as THREE.MeshStandardMaterial).clone() as THREE.MeshStandardMaterial;
+    const mat: THREE.MeshStandardMaterial & { specularMap?: THREE.Texture | null } = (srcMat as THREE.MeshStandardMaterial).clone();
 
     /* 夜光：花喉的亮蓝在贴图上已经烘好了，这里只补一点自发光把蓝「抬」起来。
        `emissiveMap = map` ⇒ 自发光强度按贴图明暗走（花瓣暗、花喉亮），
@@ -637,7 +637,7 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
     const textures: THREE.Texture[] = [];
     const seen = new Set<THREE.Texture>();
     for (const key of TEX_SLOTS) {
-        const t = mat[key] as THREE.Texture | null | undefined;
+        const t = mat[key];
         if (t && !seen.has(t)) { seen.add(t); textures.push(t); }
     }
 

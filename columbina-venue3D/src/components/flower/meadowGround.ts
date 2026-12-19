@@ -1,4 +1,4 @@
-import type { Texture } from 'three/webgpu';
+import type { Texture, TextureNode } from 'three/webgpu';
 import { Fn, cameraPosition, float, length, mix, output, positionWorld, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 import { CRATERS, LAKE_ON, POND_DEEP_IN, POND_SHALLOW_R } from '../../core/worldRegions';
 import { WORLD_SIZE, WORLD_DEPTH } from '../../core/worldWrap';
@@ -26,7 +26,7 @@ export function solidTerrainMaterial<M extends {clone():M; fog:boolean; alphaTes
     return solid;
 }
 
-export function meadowOutputNode(floor?: Texture, cut=40) {
+export function meadowOutputNode(floor?: Texture | TextureNode, cut=40) {
     return Fn((builder:any) => {
         const world = positionWorld;
         const p = world.xz.sub(vec2(CRATERS[0].x, CRATERS[0].z));

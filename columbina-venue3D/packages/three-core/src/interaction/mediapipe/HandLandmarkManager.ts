@@ -1,4 +1,4 @@
-import { HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
+import { HandLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import { CameraManager } from './CameraManager';
 
 export interface HandLandmarkManagerOptions {

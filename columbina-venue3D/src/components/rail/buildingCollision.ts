@@ -14,32 +14,41 @@ export type RailStructureCollider = Bounds & (
 const characterRadius = QNUM('charr', .30)!;
 const characterHeight = QNUM('charh', 1.62)!;
 
-// 放样、侧挡、落脚共用同一断面。舱底与座板之间是可跨的 30 cm 台阶。
-export const skiffDeck={floor:.295,seat:.595,seatX:.70,halfSeat:.16,length:1.84};
-// 内舷自下而上的 [断面相对高度, 半宽比例]，与可见船壳共用。
-export const innerHull=[[.20,0],[.23,.43],[.45,.69],[.93,.875],[1,.89]];
+// 右船只有座端一张宽座。断面单位为米，按 GLB 非花卉网格测量；舱底到座面 30 cm。
+export const skiffDeck={floor:.295,seat:.595,seatX:.70,halfSeat:.233,length:2.17};
+// 长向 x、龙骨、舷顶、半宽、内底高度、平底半宽。花端和座端并不对称。
+const stations=[
+    [-2.17,1.74,2.57,.04,2.57,0],[-2,1.31,2.22,.31,1.42,.05],
+    [-1.90,1.12,1.61,.37,1.234,.17],[-1.8,.93,1.41,.43,1.126,.21],[-1.6,.65,1.22,.51,.907,.26],
+    [-1.4,.46,1.1,.57,.666,.26],[-1.2,.30,1.01,.62,.459,.214],
+    [-1,.205,.90,.67,.330,.208],[-.8,.115,.845,.71,.295,.255],
+    [-.6,.055,.797,.735,.295,.32],[-.4,.01,.758,.76,.295,.37],
+    [0,-.04,.726,.78,.295,.395],[.4,-.03,.744,.77,.295,.38],
+    [.6,.003,.79,.745,.295,.35],[.8,.044,.816,.71,.295,.30],
+    [1,.116,.89,.66,.295,.24],[1.2,.20,.93,.61,.418,.25],
+    [1.4,.30,.99,.56,.673,.31],[1.6,.46,1.08,.486,.905,.27],
+    [1.8,.675,1.17,.39,1.044,.21],[2,.96,1.36,.25,1.20,.08],[2.17,1.5,1.72,.02,1.72,0],
+];
 export function skiffSection(t:number){
-    const u=Math.abs(t),x=t*skiffDeck.length;
-    const bottom=-.075+.26*u*u+.83*u**4;
-    const top=.82+.39*u*u+.32*u**5;
-    const width=.74*(1-.94*u**1.86);
-    return {x,bottom,top,width};
+    const x=Math.max(-1,Math.min(1,t))*skiffDeck.length;
+    let i=1;
+    while(i<stations.length-1 && stations[i][0]<x)i++;
+    const a=stations[i-1],b=stations[i],f=(x-a[0])/(b[0]-a[0]);
+    const lerp=(k:number)=>a[k]+f*(b[k]-a[k]);
+    return {x,bottom:lerp(1),top:lerp(2),width:lerp(3),floor:lerp(4),flat:lerp(5)};
 }
 
 // 只有脚掌覆盖舷、座板或舱底才提供支撑；不能把船外的角色吸上甲板。
 export function skiffFloor(x:number,z:number){
-    const dx=Math.abs(tdiff(x,skiff.x)),dz=Math.abs(tdiffZ(z,skiff.z));
+    const signedX=tdiff(x,skiff.x),dx=Math.abs(signedX),dz=Math.abs(tdiffZ(z,skiff.z));
     if(dx>skiffDeck.length||dz>.84)return -Infinity;
-    const {width,top,bottom}=skiffSection(dx/skiffDeck.length);
+    const {width,top,floor,flat}=skiffSection(signedX/skiffDeck.length);
     if(dz>width*1.04+.055)return -Infinity;
-    const ratio=dz/width;
-    if(ratio>=.89)return skiff.y+top;
-    const board=Math.abs(dx-skiffDeck.seatX)<=skiffDeck.halfSeat+.065?skiffDeck.seat:skiffDeck.floor;
-    let i=1;
-    while(i<innerHull.length-1 && ratio>innerHull[i][1])i++;
-    const [h,w]=innerHull[i-1],[H,W]=innerHull[i];
-    const shell=bottom+(top-bottom)*(h+(H-h)*(ratio-w)/(W-w));
-    return skiff.y+Math.max(board,shell);
+    const board=Math.abs(signedX-skiffDeck.seatX)<=skiffDeck.halfSeat && dz<=.54 ?skiffDeck.seat:floor;
+    if(dz<=flat)return skiff.y+board;
+    const f=Math.min(1,(dz-flat)/(.895*width-flat));
+    const rise=floor+(top-floor)*f*(.76+.24*f);
+    return skiff.y+Math.max(board,rise);
 }
 
 // Keep the edges of one solid, not a bounding box around a whole mesh batch.
@@ -129,13 +138,13 @@ function project(p:Point, offset:XZ, solids:readonly RailStructureCollider[], ra
             // 整船的凸包会把落进舱里的人弹出去。仅低于舱底或从外侧靠近时用它；
             // 跨舷时用脚下局部高度，不能拿翘起的船头和船尾连成一堵高墙。
             const x=Math.abs(dx),z=Math.abs(dz),feet=p.y-skiff.y;
-            const {top,width}=skiffSection(x/skiffDeck.length);
+            const {top,width}=skiffSection(dx/skiffDeck.length);
             if(x<=skiffDeck.length && feet>=top-1e-5)continue;
             if(feet>=skiffDeck.floor-.04 && x<1.35 && z<width*.89){
                 // 从船沿走下来时允许沿实物斜面下降，不能在下一帧整段推到舱底。
                 const floor=skiffFloor(s.x+dx,s.z+dz)-skiff.y;
                 if(x<=1 && floor>skiffDeck.floor+.005 && feet>=floor-.002 && z>width*.65)continue;
-                const limit=Math.max(0,width*.83-radius);
+                const limit=Math.max(0,width*.84-radius);
                 if(x<=1.0 && z<=limit+1e-6)continue;
                 p.x-=Math.sign(dx)*Math.max(0,x-1.0);
                 p.z-=Math.sign(dz)*Math.max(0,z-limit);

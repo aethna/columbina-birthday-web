@@ -31,13 +31,14 @@
  */
 
 import { useEffect, useMemo, useRef } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 
 import { useGameStore, type CameraMode } from '../../core/store/gameStore';
+import { moon } from '../../core/world/moonPanel';
 import { QNUM } from '../../core/utils/query';
 import {
-    DESK_XZ, DESK_YAW, DESK_STAND_D, MAILBOX_XZ, MAILBOX_YAW,
+    DESK_XZ, DESK_STAND_D, MAILBOX_XZ,
     NPC_ORDER, pointXZ, CAKE_STAND_XZ, CAKE_GUIDE, DESK_GUIDE, MAILBOX_GUIDE,
     REACH, yawTo, type GuideTarget,
 } from '../../core/game/layout';
@@ -72,9 +73,6 @@ import { FlowerClusters } from '../flower/FlowerClusters';
 /* ==================================================================
  * 0. 常量
  * ================================================================== */
-
-/** 会场中央的空地半径（见 `layout.ts` 头注释）。中心这一圈永远不放 NPC/采集点。 */
-const HUB_CLEAR = 9.5;
 
 /** 黑屏过渡的时长（毫秒）。太短遮不住卡顿，太长玩家等得烦。 */
 const FADE_MS = 1100;
@@ -152,13 +150,11 @@ function npcPos(id: string, seated: boolean): [number, number] {
  * ================================================================== */
 
 export function GameLayer() {
-    const scene = useThree((s) => s.scene);
     const characterRef = useGameStore((s) => s.characterRef);
 
     /* ── 阶段与关键状态（**逐个订阅**，避免整 store 订阅导致每次 setState 全量重渲染）── */
     const phase = useGameStore2((s) => s.phase);
     const writingIndex = useGameStore2((s) => s.writingIndex);
-    const lettersWritten = useGameStore2((s) => s.lettersWritten);
     const lettersReady = useGameStore2((s) => s.lettersReady);
     const lettersSent = useGameStore2((s) => s.lettersSent);
     const acceptedLen = useGameStore2((s) => s.accepted.length);
@@ -241,7 +237,7 @@ export function GameLayer() {
             clearNearest();
             return;
         }
-        updateNearest(c.position.x, c.position.z);
+        updateNearest(c.position.x, c.position.z, moon.locked ? 'transit' : moon.active ? 'sky' : 'ground');
     });
 
     /* ── F 键监听（幂等，挂一次）────────────────────────────────────── */
@@ -269,8 +265,11 @@ export function GameLayer() {
     }, [phase, lettersReady, lettersSent, deliveredLen, acceptedLen, picked, collected]);
 
     /* ── 屏幕提示 + 黑屏过渡的定时清理 ─────────────────────────────── */
+    const sentPreviously = useRef(lettersSent);
     useEffect(() => {
-        if (!lettersSent) return;
+        const wasSent = sentPreviously.current;
+        sentPreviously.current = lettersSent;
+        if (!lettersSent || wasSent) return;
         /* 用户原话：「屏幕显示文字提示邀请函已寄出即可」。
            切场景这类提示给 4 s（`TOAST_SWITCH_MS`）—— 玩家要读完整句，也要跨过一次黑屏。 */
         const st = useGameStore2.getState();
@@ -279,18 +278,18 @@ export function GameLayer() {
 
     /* ── 黑屏过渡：只在「大批刷新」时用（用户 m02762 授权）─────────────
      * 两个触发点：① 站姿 NPC 出现（`quest` 开始）；② 坐姿 NPC 出现（`feast` 开始）。 */
-    const fadeShown = useRef<string | null>(null);
+    const fadeShown = useRef(phase);
     useEffect(() => {
-        const key = phase === 'quest' ? 'q' : phase === 'feast' ? 'f' : null;
-        if (!key || fadeShown.current === key) return;
-        fadeShown.current = key;
+        const was = fadeShown.current;
+        fadeShown.current = phase;
+        if (phase === was || (phase !== 'quest' && phase !== 'feast')) return;
         const st = useGameStore2.getState();
         st.setFade({
             title: phase === 'quest' ? '朋友们来了' : '生日宴开始',
             sub: phase === 'quest' ? '正在布置会场…' : '正在摆放长桌与蛋糕…',
         });
         const t = window.setTimeout(() => useGameStore2.getState().setFade(null), FADE_MS);
-        return () => window.clearTimeout(t);
+        return () => { window.clearTimeout(t); if (useGameStore2.getState().fade) st.setFade(null); };
     }, [phase]);
 
     /* ── 待切宴会：兜底兑现（用户任务13）────────────────────────────────
@@ -308,7 +307,7 @@ export function GameLayer() {
 
     /* ── 切蛋糕：`cakeCut` 一置位就把合影推给 PhotoView（用户要求 F 收起）── */
     useEffect(() => {
-        if (!cakeCut) return;
+        if (!cakeCut || useGameStore2.getState().photoSeen) return;
         const st = useGameStore2.getState();
         st.openPhoto('/venue/game/photo_feast.png', '生日宴合影');
     }, [cakeCut]);
@@ -472,16 +471,17 @@ function GameInteract() {
             }
 
             for (const q of QUESTS) {
-                if (!q.pointId) continue;
-                const spots = pointXZ(q.pointId);
+                const { pointId } = q;
+                if (!pointId) continue;
+                const spots = pointXZ(pointId);
                 const need = q.count ?? 1;
                 spots.forEach(([x, z], i) => {
                     /* 点位实例键：`pointId:index`。**必须与 `CollectProps` 收起来的
                        那个索引一致** —— 两边都来自 `pointXZ(pointId)` 的数组顺序。 */
-                    const spotKey = `${q.pointId}:${i}`;
+                    const spotKey = `${pointId}:${i}`;
                     offs.push(registerInteractable({
                         id: `point:${spotKey}`,
-                        label: POINT_COPY[q.pointId]?.label ?? q.title,
+                        label: POINT_COPY[pointId]?.label ?? q.title,
                         x, z,
                         radius: REACH,
                         enabled: () => {

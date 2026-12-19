@@ -1,11 +1,10 @@
-// @ts-expect-error the installed WebGPU entry point has no declarations.
 import * as THREE from 'three/webgpu';
 
 type Palette = {
     matrices: Float32Array;
     revision: number;
     uploaded: number;
-    buffer?: object;
+    buffer?: GPUBuffer;
 };
 type Binding = {
     isUniformBuffer?: boolean;
@@ -16,8 +15,31 @@ type Binding = {
     updateRanges: unknown[];
     clearUpdateRanges?(): void;
 };
-type Group = { bindings: Binding[] };
-type LinkedBinding = { palette: Palette; group: Group; layout: object };
+type Group = { name: string; bindings: Binding[] };
+type LinkedBinding = { palette: Palette; group: Group; layout: GPUBindGroupLayout };
+type BackendData = {
+    buffer?: GPUBuffer;
+    groups?: GPUBindGroup[];
+    versions?: number[];
+    group?: GPUBindGroup;
+};
+type BindingUtils = {
+    createBindGroup(group: Group, layout: GPUBindGroupLayout): GPUBindGroup;
+    updateBinding(binding: Binding): void;
+};
+type WebGPUBackendAccess = THREE.WebGPURenderer['backend'] & {
+    isWebGPUBackend: true;
+    device: GPUDevice;
+    bindingUtils: BindingUtils;
+    get(object: object): BackendData;
+};
+type RenderObjectFunction = NonNullable<ReturnType<THREE.WebGPURenderer['getRenderObjectFunction']>>;
+type RenderObjectArgs = Parameters<RenderObjectFunction>;
+
+function isWebGPUBackend(value: unknown): value is WebGPUBackendAccess {
+    return typeof value === 'object' && value !== null && 'isWebGPUBackend' in value &&
+        value.isWebGPUBackend === true && 'device' in value && 'bindingUtils' in value && 'get' in value;
+}
 
 const registries = new WeakMap<THREE.WebGPURenderer, {
     meshes: WeakMap<THREE.SkinnedMesh, Palette>;
@@ -27,10 +49,13 @@ const registries = new WeakMap<THREE.WebGPURenderer, {
 
 function install(gl: THREE.WebGPURenderer) {
     // Three r182 allocates and uploads one bone uniform buffer per material binding.
-    const backend = gl.backend;
-    const utils = backend?.bindingUtils;
+    const rawBackend = gl.backend;
+    if (!isWebGPUBackend(rawBackend)) return null;
+    // Keep the runtime-validated private API narrowed inside the replacement callbacks.
+    const backend: THREE.WebGPURenderer['backend'] & WebGPUBackendAccess = rawBackend;
+    const utils = backend.bindingUtils;
     // 私有 bindingUtils 只对照过 r182。后端、设备或入口不符合即沿用 Three 默认路径。
-    if (THREE.REVISION !== '182' || !gl.isWebGPURenderer || !backend?.isWebGPUBackend ||
+    if (THREE.REVISION !== '182' || !gl.isWebGPURenderer ||
         typeof gl.getRenderObjectFunction !== 'function' || typeof gl.setRenderObjectFunction !== 'function' ||
         typeof gl.renderObject !== 'function' || typeof backend.get !== 'function' ||
         typeof backend.device?.queue?.writeBuffer !== 'function' || typeof utils?.createBindGroup !== 'function' ||
@@ -45,14 +70,25 @@ function install(gl: THREE.WebGPURenderer) {
     const previousUpload = utils.updateBinding;
     let active: Palette | undefined;
 
-    function draw(this: THREE.WebGPURenderer, object: THREE.Object3D, ...args: any[]) {
+    function draw(
+        this: THREE.WebGPURenderer,
+        object: RenderObjectArgs[0],
+        scene: RenderObjectArgs[1],
+        camera: RenderObjectArgs[2],
+        geometry: RenderObjectArgs[3],
+        material: RenderObjectArgs[4],
+        group: RenderObjectArgs[5],
+        lightsNode: RenderObjectArgs[6],
+        clippingContext: RenderObjectArgs[7] = null,
+        passId: RenderObjectArgs[8] = null,
+    ) {
         const previous = active;
         active = meshes.get(object as THREE.SkinnedMesh);
-        try { return renderObject.call(this, object, ...args); }
+        try { return renderObject.call(this, object, scene, camera, geometry, material, group, lightsNode, clippingContext, passId); }
         finally { active = previous; }
     }
 
-    function create(this: typeof utils, group: Group, layout: object) {
+    function create(this: BindingUtils, group: Group, layout: GPUBindGroupLayout) {
         const palette = active;
         if (!palette || !Array.isArray(group.bindings) || backend.device !== device || gl.backend !== backend) {
             return previousCreate.call(this, group, layout);
@@ -83,7 +119,7 @@ function install(gl: THREE.WebGPURenderer) {
         return result;
     }
 
-    function upload(this: typeof utils, binding: Binding) {
+    function upload(this: BindingUtils, binding: Binding) {
         const link = links.get(binding);
         if (!link) return previousUpload.call(this, binding);
         const { palette, group, layout } = link;
@@ -100,7 +136,8 @@ function install(gl: THREE.WebGPURenderer) {
             delete cached.groups;
             delete cached.versions;
             cached.group = previousCreate.call(this, group, layout);
-            backend.device.queue.writeBuffer(raw.buffer, 0, binding.buffer, 0);
+            // The preceding r182 createBindGroup call allocates this uniform buffer.
+            backend.device.queue.writeBuffer(raw.buffer!, 0, binding.buffer, 0);
             binding.clearUpdateRanges?.();
             return;
         }
@@ -110,7 +147,10 @@ function install(gl: THREE.WebGPURenderer) {
     }
 
     function restore() {
-        if (gl.getRenderObjectFunction() === draw) gl.setRenderObjectFunction(previousDraw);
+        if (gl.getRenderObjectFunction() === draw) {
+            // r182 getter returns the 9-argument runtime callback, while the d.ts setter is typed as 7-argument.
+            gl.setRenderObjectFunction(previousDraw as Parameters<THREE.WebGPURenderer['setRenderObjectFunction']>[0]);
+        }
         if (utils.createBindGroup === create) utils.createBindGroup = previousCreate;
         if (utils.updateBinding === upload) utils.updateBinding = previousUpload;
     }

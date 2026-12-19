@@ -1,7 +1,8 @@
 import { Fn, vec3, float, normalize } from 'three/tsl';
+import type { Node } from 'three/webgpu';
 
 // 3D Curl Noise using finite differences
-export const curlNoise3D = Fn( ( [ p, baseNoise ] ) => {
+export const curlNoise3D = Fn<[Node, (position: Node) => Node]>( ( [ p, baseNoise ] ) => {
 
     const eps = float( 0.001 );
     const eps2 = eps.mul( 2.0 );

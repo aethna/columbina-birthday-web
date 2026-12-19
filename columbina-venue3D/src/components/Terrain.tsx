@@ -78,7 +78,6 @@ import {
     GROUND_ROUGH_ENABLED,
     type GroundPBR,
 } from './ground/groundMaterial'
-import { uTime } from '../core/shaders/uniforms'
 import { getTerrainNormal } from '../core/shaders/terrainHelpers'
 import { uTerrainColor, uVacuumNight, uSunDir, uSkyHorizon } from '../core/shaders/uniforms'
 /* t3: GROUND_FOG_COLOR is the groundFog paint color (GCOLOR), written every frame
@@ -834,7 +833,7 @@ export function Terrain({
                       ),
                       weight,
                   )
-            let shadedP = shaded
+            let shadedP: THREE.Node = shaded
             if (CRATER_PATCH_ON) {
                 const weight = craterBlueWeightNode(worldXZ)
                 shadedP = SKIP_ZERO_TERRAIN_LAYERS ? shaded.toVar() : patchColor(weight)
@@ -1149,7 +1148,7 @@ export function Terrain({
          __vis('all')  → 一次返回全部采样点 + 端点 + 开关状态
        这是只读探针，不改变任何渲染行为。 */
     useEffect(() => {
-        const sample = (r: number) => {
+        const sample = (r: number | string) => {
             const d = typeof r === 'number' && Number.isFinite(r) ? r : NaN
             return Number.isFinite(d) ? renderFadeCPU(d) : null
         }

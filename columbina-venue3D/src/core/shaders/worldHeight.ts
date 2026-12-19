@@ -656,7 +656,7 @@ export function getWorldHeight() {
 
 // South of the railway, ore.g stores meadow coverage instead of northern
 // sand veins. The same sample drives grass roots, tips and both ground LODs.
-export function southFieldNode(xz:any, ore=textureLevel(mineralTexture,rangeUV(xz),float(0))) {
+export function southFieldNode(xz:THREE.Node, ore:THREE.Node=textureLevel(mineralTexture,rangeUV(xz),float(0))) {
     const z=localWorldNode(xz).y;
     return vec2(ore.g.mul(smoothstep(42,44,z)),ore.b.mul(255/120).sub(112/120).clamp(0,1));
 }

@@ -1,5 +1,4 @@
 import { uniform, vec2, vec3 } from "three/tsl";
-import type { StorageBufferAttribute } from "three/webgpu";
 
 export const uTime = uniform(0.0);
 export const uDeltaTime = uniform(0.016);

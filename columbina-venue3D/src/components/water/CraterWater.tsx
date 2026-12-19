@@ -324,7 +324,7 @@ export function buildMaterial(): THREE.MeshBasicNodeMaterial {
         [233.0, [-0.0009, -0.0005], 0.16],
     ];
     const tileMul = float(NORMAL_TILE / 9.0);
-    let tilt = vec3(0.0, 0.0, 0.0);
+    let tilt: THREE.Node = vec3(0.0, 0.0, 0.0);
     for (let i = 0; i < NORMAL_LAYERS; i++) {
         const [tile, flow, wgt] = N_LAYERS[i];
         /* 第一层的米数由 `?wtile=` 缩放，其余三层跟着同比例走，保持互不成整数比的关系。 */

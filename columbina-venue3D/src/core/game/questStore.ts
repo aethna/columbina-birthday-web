@@ -21,6 +21,7 @@
 import { create } from 'zustand';
 import { LETTERS, QUESTS, type Quest } from './copy';
 import { pointXZ } from './layout';
+import { clearQuestSave, encodeQuestSave, readQuestSave, writeQuestSave } from './questSave';
 
 /* ==================================================================
  * 阶段
@@ -208,8 +209,9 @@ function stopToastTimer() {
     }
 }
 
-export const useGameStore2 = create<GameState>((set, get) => ({
+export const useGameStore2 = create<GameState>((set) => ({
     ...initial,
+    ...(readQuestSave() ?? {}),
 
     setPhase: (p) => set({ phase: p }),
 
@@ -402,8 +404,16 @@ export const useGameStore2 = create<GameState>((set, get) => ({
     reset: () => {
         stopToastTimer();
         set({ ...initial });
+        clearQuestSave();
     },
 }));
+
+/* Quest progress persists independently from the transient UI and world stores.
+ * The whitelist is in questSave.ts; subscribing here covers every quest action. */
+useGameStore2.subscribe((state, previous) => {
+    // A dialog, toast or camera UI in an idle tab must not roll back progress from another tab.
+    if (encodeQuestSave(state) !== encodeQuestSave(previous)) writeQuestSave(state);
+});
 
 /* ==================================================================
  * 派生查询（不放进 store，避免每次渲染重算）

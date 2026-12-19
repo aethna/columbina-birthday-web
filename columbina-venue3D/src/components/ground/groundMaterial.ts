@@ -47,10 +47,7 @@
 import * as THREE from 'three/webgpu'
 import { vec2, vec3, float, mix, texture, dot, length, min, max } from 'three/tsl'
 import { QNUM } from '../../core/utils/query'
-import {
-    moonShadeWeightNode,
-    craterFloorWeightNode,
-} from '../../core/shaders/worldHeight'
+import { craterFloorWeightNode } from '../../core/shaders/worldHeight'
 
 /* ⚠️⚠️ 临时诊断开关（t6 定位 RGBFormat 1009 用，**出图后必须删**）：
  *   ?gfile=1 把所有贴图改指到 _probe/ 下同名的**改动前磁盘副本**。
@@ -409,4 +406,3 @@ export function groundRoughValue(xz: any, pbr: GroundPBR): any {
     const r = mix(out, rIn, cf)
     return mix(float(GROUGH_LO), float(GROUGH_HI), r)
 }
-

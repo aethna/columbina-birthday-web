@@ -158,7 +158,7 @@ export function Stars({
 
   return (
     <group ref={groupRef}>
-      <primitive object={sprite} />
+      <primitive object={sprite} name="月航星幕" />
     </group>
   );
 }

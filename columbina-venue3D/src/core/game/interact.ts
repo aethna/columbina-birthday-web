@@ -38,6 +38,7 @@ import { useGameStore } from '../store/gameStore';
 import { tdiff, tdiffZ } from '../worldWrap';
 
 export interface Interactable {
+    zone?: 'sky';
     /** 唯一 id，例如 `desk` / `mailbox` / `npc:lyney` / `point:rose:0`。 */
     id: string;
     /** 提示标题，例如「窗前的书桌」。 */
@@ -93,11 +94,13 @@ export const interactState = {
 };
 
 /** 每帧由 `InteractSystem` 调用：挑出离玩家最近、且在判定圈内的那个。 */
-export function updateNearest(px: number, pz: number): void {
+let zone:'sky'|'ground'|'transit'='ground';
+export function updateNearest(px: number, pz: number, where:typeof zone='ground'): void {
+    zone=where;
     let best: Interactable | null = null;
     let bestD2 = Infinity;
     for (const it of reg.values()) {
-        if (!it.enabled()) continue;
+        if ((it.zone??'ground')!==zone || !it.enabled()) continue;
         const dx = tdiff(it.x, px);
         const dz = tdiffZ(it.z, pz);
         const d2 = dx * dx + dz * dz;
@@ -126,7 +129,7 @@ export function fireInteract(): boolean {
     const id = interactState.id;
     if (!id) return false;
     const it = reg.get(id);
-    if (!it || !it.enabled()) return false;
+    if (!it || (it.zone??'ground')!==zone || !it.enabled()) return false;
     interactState.fired++;
     /* ★ 互动期间占住指针 + 冻住移动（见文件头那一节）。放在 onUse **之前**：
        例如书桌 `onUse` 会先 `teleport` 玩家、再打开信纸；若等 onUse 之后再占，
@@ -134,7 +137,7 @@ export function fireInteract(): boolean {
     holdInteract();
     it.onUse();
     /* 触发后立刻刷新一次 hint（任务阶段可能刚变）。 */
-    updateNearest(it.x, it.z);
+    updateNearest(it.x, it.z,zone);
     return true;
 }
 

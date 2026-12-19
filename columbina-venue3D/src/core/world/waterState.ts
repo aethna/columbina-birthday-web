@@ -223,11 +223,11 @@ export const uWaterTime = uniform(0);
 export const uWaterPlayer = uniform(new THREE.Vector4(POND_CX, POND_CZ, 0, 0));
 
 const SKIP_EMPTY_RIPPLES = QNUM('waterrippleskip', 1) !== 0;
-type Scalar = THREE.Node<'float'>;
+type Scalar = THREE.Node;
 
 /** 两片海与月湖共用。pixel 为一个屏幕像素投在水面径向上的宽度（米）。 */
 export function rippleProfile(radius: Scalar, time: Scalar, pixel: Scalar) {
-    let sum = float(0);
+    let sum: Scalar = float(0);
     for (let i = 0; i < RIPPLE_COUNT; i++) {
         const age = fract(time.mul(RIPPLE_SPEED).add(i / RIPPLE_COUNT));
         const front = age.mul(RIPPLE_MAX_R);

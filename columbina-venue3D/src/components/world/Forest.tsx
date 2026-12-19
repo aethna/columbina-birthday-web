@@ -405,7 +405,8 @@ async function buildForest(cancelled:()=>boolean): Promise<Built> {
                 geo.setAttribute('sprayTint',foliage);
                 const tint = THREE.TSL.attribute('sprayTint','vec3');
                 const mat = makeLeafMaterial(src,'#ffffff',LEAF_GAIN,LEAF_EMIS);
-                mat.colorNode = mat.colorNode.mul(THREE.TSL.vec4(tint,1));
+                // makeLeafMaterial 在有、无贴图两条分支均已构建 colorNode。
+                mat.colorNode = mat.colorNode!.mul(THREE.TSL.vec4(tint,1));
                 if(mat.emissiveNode)mat.emissiveNode = mat.emissiveNode.mul(tint);
                 add(mat,foliage);
             } else if (isCard) {
@@ -725,7 +726,9 @@ export function RailCanopy({visible,riding,nearTrees}:{visible:boolean; riding:b
     const canopy=useMemo(()=>{
         const cache=createTreeWindow(SEED);
         const spray=new THREE.CanvasTexture(leafSpray());
-        const mat=new THREE.MeshLambertNodeMaterial({vertexColors:true,side:THREE.DoubleSide,alphaTest:.34});
+        // r182 NodeMaterial.setupLighting 读取 emissiveNode，Lambert 的声明未列出此可选槽。
+        const mat: THREE.MeshLambertNodeMaterial & { emissiveNode?: THREE.Node } =
+            new THREE.MeshLambertNodeMaterial({vertexColors:true,side:THREE.DoubleSide,alphaTest:.34});
         // 木质部分用负 U 标记，不沾叶色，也不被叶片镂空裁掉。
         const {texture,uv,attribute,vec2,vec3,vec4,diffuseColor,mix,step,fract,smoothstep}=THREE.TSL;
         const leaf=step(-.5,uv().x), dab=texture(spray,uv());

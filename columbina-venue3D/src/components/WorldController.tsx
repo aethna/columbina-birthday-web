@@ -50,7 +50,7 @@ import { regionWeights, forestWeight, worldHeightCPU, CRATERS, LAKE_ON, POND_R_O
 import { useRegion } from './world/stream';
 import { qualityProfile, retainVenueRing } from '../core/quality';
 import { tdiff, tdiffZ } from '../core/worldWrap';
-import { VISR_ON, useVisGate, advanceVista, VISTA_CLIP, VENUE_VIEW } from '../core/world/visRadius';
+import { useVisGate, advanceVista, VISTA_CLIP, VENUE_VIEW } from '../core/world/visRadius';
 /* 森林剔除半径：雾的远端从这份真值推导，别各写一个常数（见下方 FOREST_FOG_FAR 注释）。 */
 import { CULL_R } from '../core/forest';
 import { SkyClock, sunStateFor } from '../core/sky/sunCycle';
@@ -58,7 +58,6 @@ import { MmdCharacter, MMD_ON } from './columbina/MmdCharacter';
 import { GameLayer } from './game/GameLayer';
 import { MiniMapProbe } from './MiniMapProbe';
 import { PostFX } from './PostFX';
-import GroundMist from './world/GroundMist';
 
 /** ?tfreeze=<秒>：冻结世界时间，保证截图可复现 */
 export const T_FREEZE = (() => {
@@ -312,8 +311,7 @@ const GF_MIST_TOP_OBJ = new THREE.Color();
  *   之外**（不再被刷白），而 0~4 m 这一层仍有距离雾 —— 远景地面照旧有朦胧景深，
  *   贴地雾墙（`GF_TOP=2.5` 那一支）分毫未动。
  *   ⚠️ 别再把它调回 10 m 以上：只要遮罩盖住树冠，白球树就会回来。 */
-const GF_DSTRENGTH = QNUM('gfd', 0.5)!;
-const GF_DTOP = QNUM('gfdtop', 4.0)!;
+// 历史说明如上；当前雾通道不再读取 gfd / gfdtop。
 
 /** 会场中心（宴会长桌那一带）—— 会场道具整组剔除用的圆心。 */
 const VENUE_GATE_X = 0;

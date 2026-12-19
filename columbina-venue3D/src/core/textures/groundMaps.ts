@@ -68,7 +68,7 @@ function loadTex(gl:Renderer, key: string, srgb: boolean): Promise<THREE.Texture
             try { return await basisLoader(gl).loadAsync(`/textures/ground/lite/${key}_${size}.ktx2`) }
             catch(err){ console.warn('[ground] KTX2 转码失败，改用本地 PNG',err) }
         }
-        const t=await loader.loadAsync(`/textures/ground/${key}_2k.png`)
+        const t: THREE.Texture<HTMLImageElement | HTMLCanvasElement> = await loader.loadAsync(`/textures/ground/${key}_2k.png`)
         if(t.image.width>size) {
             const c=document.createElement('canvas'); c.width=c.height=size
             const ctx=c.getContext('2d')

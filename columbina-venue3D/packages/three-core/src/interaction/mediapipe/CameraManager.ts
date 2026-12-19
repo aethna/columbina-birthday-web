@@ -179,7 +179,7 @@ export class CameraManager extends EventTarget {
     return '';
   }
 
-  private loop(now: number, metadata?: VideoFrameCallbackMetadata): void {
+  private loop(now: number, _metadata?: VideoFrameCallbackMetadata): void {
     if (!this.isRunning) return;
 
     // Schedule next frame

@@ -1,6 +1,5 @@
 // Wings of First Flight（用户提供，随便起个名），UV0 与原图导出见 build/flightMesh.py。
 // 保留 Aurelia 的转向侧倾思路（ammosu, MIT，见 public/licenses/Aurelia-MIT.txt）。
-// @ts-expect-error the installed WebGPU entry point has no declarations.
 import * as T from 'three/webgpu';
 import type { ThreeMmdModel } from '@yohawing/three-mmd-loader';
 import type { Locomotion } from '../../core/world/locomotion';

@@ -1,6 +1,7 @@
 // 远树只存一套枝叶原型。坐标系和近树一致：原点在根部，树高约为 1。
 // 根位、转向、胖瘦与蓝/青色号仍来自森林的种子，不使用相机位置或帧号选形。
 import type { Tier } from '../../core/quality';
+import type { BufferGeometry } from 'three/webgpu';
 
 const foliage = {
     high:     {keep:1,   scale:1},
@@ -131,15 +132,9 @@ export function treePrototype(form:string,tier:Tier='high') {
     return {position,normal,color,uv,index,leaf};
 }
 
-type LeafGeometry = {
-    attributes:{position:{array:Float32Array;count:number}};
-    index:{array:Uint16Array|Uint32Array}|null;
-    setIndex(indices:number[]):unknown;
-};
-
 /** 只在加载森林的叶材质组时运行一次。部分模型同一张叶片在 UV 缝处分裂，
  * 还有的用 1 至 6 个三角形描述一片叶子。按位置连通域整片取舍，不按三角对猜。 */
-export function reduceLeafGeometry(g:LeafGeometry,tier:Tier){
+export function reduceLeafGeometry(g:BufferGeometry,tier:Tier){
     if(tier==='high'||!g.index)return;
     const {keep,scale}=foliage[tier];
     const {array:xyz,count}=g.attributes.position, indices=g.index.array;

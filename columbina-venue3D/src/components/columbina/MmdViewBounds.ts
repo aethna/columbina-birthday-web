@@ -1,7 +1,14 @@
-// @ts-expect-error the installed WebGPU entry point has no declarations.
 import * as THREE from 'three/webgpu';
-// @ts-expect-error the installed TSL entry point has no declarations.
 import { positionLocal } from 'three/tsl';
+
+// r182 common/Renderer.js calls Scene hooks with four arguments, unlike Object3D's mesh hooks.
+type SceneRenderHook = (this: THREE.Scene, renderer: THREE.WebGPURenderer, object: THREE.Object3D,
+    camera: THREE.Camera, target: THREE.RenderTarget | null) => void;
+type BoundsMaterial = THREE.Material & Partial<Pick<THREE.MeshToonNodeMaterial, 'vertexNode' | 'positionNode' | 'displacementMap'>>;
+type BoundsAttribute = (THREE.BufferAttribute | THREE.InterleavedBufferAttribute) & {
+    readonly version?: number; // The loader uses non-interleaved attributes; interleaved views have no own version.
+    readonly mmdPositionMorphLimits?: Float32Array; // Added to sparse positions by build/mmdCompat.js.
+};
 
 type BoneBounds = {
     bone: THREE.Bone;
@@ -23,8 +30,9 @@ function registerBounds(scene: THREE.Scene, entry: RenderBounds): () => void {
     let registry = sceneBounds.get(scene);
     if (!registry) {
         const entries = new Set<RenderBounds>();
-        const previousBefore = scene.onBeforeRender;
-        const previousAfter = scene.onAfterRender;
+        const hooks = scene as unknown as Record<'onBeforeRender' | 'onAfterRender', SceneRenderHook>;
+        const previousBefore = hooks.onBeforeRender;
+        const previousAfter = hooks.onAfterRender;
         function before(this: THREE.Scene, renderer: THREE.WebGPURenderer, object: THREE.Object3D,
             camera: THREE.Camera, target: THREE.RenderTarget | null) {
             for (const bounds of entries) bounds.end();
@@ -32,15 +40,15 @@ function registerBounds(scene: THREE.Scene, entry: RenderBounds): () => void {
             if (object !== scene || !renderer.isWebGPURenderer || !(camera as THREE.PerspectiveCamera).isPerspectiveCamera) return;
             for (const bounds of entries) bounds.begin(renderer, camera, target);
         }
-        function after(this: THREE.Scene, ...args: any[]) {
+        function after(this: THREE.Scene, ...args: Parameters<SceneRenderHook>) {
             for (const bounds of entries) bounds.end();
             previousAfter.apply(this, args);
         }
-        scene.onBeforeRender = before;
-        scene.onAfterRender = after;
+        hooks.onBeforeRender = before;
+        hooks.onAfterRender = after;
         registry = { entries, restore: () => {
-            if (scene.onBeforeRender === before) scene.onBeforeRender = previousBefore;
-            if (scene.onAfterRender === after) scene.onAfterRender = previousAfter;
+            if (hooks.onBeforeRender === before) hooks.onBeforeRender = previousBefore;
+            if (hooks.onAfterRender === after) hooks.onAfterRender = previousAfter;
         } };
         sceneBounds.set(scene, registry);
     }
@@ -128,12 +136,12 @@ export function attachMmdViewBounds(scene: THREE.Scene, mesh: THREE.SkinnedMesh,
     const geometry = mesh.geometry;
     const skeleton = mesh.skeleton;
     const boneInverses = skeleton.boneInverses;
-    const position = geometry.getAttribute('position');
-    const indices = geometry.getAttribute('skinIndex');
-    const weights = geometry.getAttribute('skinWeight');
+    const position: BoundsAttribute = geometry.getAttribute('position');
+    const indices: BoundsAttribute = geometry.getAttribute('skinIndex');
+    const weights: BoundsAttribute = geometry.getAttribute('skinWeight');
     const morphLimits: Float32Array | undefined = allowPositionMorphs ? position.mmdPositionMorphLimits : undefined;
     const originalMaterial = mesh.material;
-    const materials = Array.isArray(originalMaterial) ? originalMaterial : [originalMaterial];
+    const materials: BoundsMaterial[] = Array.isArray(originalMaterial) ? originalMaterial : [originalMaterial];
     const vertexNodes = materials.map(m => m.vertexNode);
     const positionNodes = materials.map(m => m.positionNode);
 
@@ -160,10 +168,12 @@ export function attachMmdViewBounds(scene: THREE.Scene, mesh: THREE.SkinnedMesh,
     const positionVersion = position.version, indexVersion = indices.version, weightVersion = weights.version;
     const previousMeshAfter = mesh.onAfterRender;
     let warmed = false;
+    // SkinnedMesh.js initializes this to null in r182, though @types/three declares only Sphere.
+    const sphereSlot: { boundingSphere: THREE.Sphere | null } = mesh;
     let originalSphere: THREE.Sphere | null = null;
     let operating = false;
 
-    function warm(this: THREE.SkinnedMesh, ...args: any[]) {
+    function warm(this: THREE.SkinnedMesh, ...args: Parameters<typeof previousMeshAfter>) {
         previousMeshAfter.apply(this, args);
         warmed = true;
         if (mesh.onAfterRender === warm) mesh.onAfterRender = previousMeshAfter;
@@ -171,7 +181,7 @@ export function attachMmdViewBounds(scene: THREE.Scene, mesh: THREE.SkinnedMesh,
 
     function restore() {
         if (!operating) return;
-        mesh.boundingSphere = originalSphere;
+        sphereSlot.boundingSphere = originalSphere;
         mesh.frustumCulled = false;
         operating = false;
     }
@@ -265,9 +275,9 @@ export function attachMmdViewBounds(scene: THREE.Scene, mesh: THREE.SkinnedMesh,
 
         sphere.center.applyMatrix4(mesh.bindMatrixInverse);
         sphere.radius /= actorScale;
-        originalSphere = mesh.boundingSphere;
+        originalSphere = sphereSlot.boundingSphere;
         operating = true;
-        mesh.boundingSphere = sphere;
+        sphereSlot.boundingSphere = sphere;
         mesh.frustumCulled = true;
     }
 

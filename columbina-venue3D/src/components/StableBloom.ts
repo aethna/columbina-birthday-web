@@ -1,14 +1,16 @@
-// @ts-expect-error the installed WebGPU entry point has no declarations.
-import { QuadMesh, RendererUtils, Vector2, type NodeMaterial, type RenderTarget, type WebGPURenderer } from 'three/webgpu';
-// @ts-expect-error the installed TSL entry point has no declarations.
+import { QuadMesh, RendererUtils, Vector2, type Node, type NodeBuilder, type NodeFrame, type NodeMaterial, type RenderTarget, type Renderer } from 'three/webgpu';
 import { nodeObject } from 'three/tsl';
-// @ts-expect-error three/addons is shipped without types for this node.
 import BloomNode from 'three/addons/tsl/display/BloomNode.js';
 
 type BlurMaterial = NodeMaterial & {
     colorTexture: { value: RenderTarget['texture'] };
     direction: { value: Vector2 };
     invSize: { value: Vector2 };
+};
+
+// The r182 addon exposes this factory to subclasses but omits it from the public declarations.
+const bloom182 = BloomNode.prototype as BloomNode & {
+    _getSeparableBlurMaterial(builder: NodeBuilder, kernelRadius: number): BlurMaterial;
 };
 
 class StableBloomNode extends BloomNode {
@@ -19,7 +21,6 @@ class StableBloomNode extends BloomNode {
     declare _separableBlurMaterials: BlurMaterial[];
     declare _highPassFilterMaterial: NodeMaterial;
     declare _compositeMaterial: NodeMaterial;
-    declare setSize: (width: number, height: number) => void;
 
     private readonly quad = new QuadMesh();
     private readonly size = new Vector2();
@@ -28,18 +29,18 @@ class StableBloomNode extends BloomNode {
     private savedState?: ReturnType<typeof RendererUtils.resetRendererState>;
 
     private readonly scale: number;
-    constructor(input: any, scale: number) {
+    constructor(input: Node, scale: number) {
         super(input);
         this.scale = scale;
     }
 
-    _getSeparableBlurMaterial(builder: any, kernelRadius: number) {
-        const horizontal = super._getSeparableBlurMaterial(builder, kernelRadius) as BlurMaterial;
+    _getSeparableBlurMaterial(builder: NodeBuilder, kernelRadius: number) {
+        const horizontal = bloom182._getSeparableBlurMaterial.call(this, builder, kernelRadius);
         const i = this._separableBlurMaterials.length;
         if (i >= this._nMips) return horizontal;
 
         // Keep the r182 kernels and shader. Each direction has a fixed input texture.
-        const vertical = super._getSeparableBlurMaterial(builder, kernelRadius) as BlurMaterial;
+        const vertical = bloom182._getSeparableBlurMaterial.call(this, builder, kernelRadius);
         horizontal.colorTexture.value = (i === 0 ? this._renderTargetBright : this._renderTargetsVertical[i - 1]).texture;
         horizontal.direction.value.set(1, 0);
         vertical.colorTexture.value = this._renderTargetsHorizontal[i].texture;
@@ -49,8 +50,9 @@ class StableBloomNode extends BloomNode {
         return horizontal;
     }
 
-    updateBefore({ renderer }: { renderer: WebGPURenderer }) {
-        this.savedState = RendererUtils.resetRendererState(renderer, this.savedState);
+    updateBefore({ renderer }: NodeFrame) {
+        if (!renderer) return;
+        this.savedState = RendererUtils.resetRendererState(renderer, this.savedState ?? RendererUtils.saveRendererState(renderer));
         try {
             renderer.getDrawingBufferSize(this.size);
             if (!this.size.equals(this.lastSize)) {
@@ -68,7 +70,7 @@ class StableBloomNode extends BloomNode {
         }
     }
 
-    private draw(renderer: WebGPURenderer, target: RenderTarget, material: NodeMaterial) {
+    private draw(renderer: Renderer, target: RenderTarget, material: NodeMaterial) {
         renderer.setRenderTarget(target);
         this.quad.material = material;
         this.quad.render(renderer);
@@ -80,4 +82,4 @@ class StableBloomNode extends BloomNode {
     }
 }
 
-export const stableBloom = (input: any, scale: number) => nodeObject(new StableBloomNode(nodeObject(input), scale));
+export const stableBloom = (input: Node, scale: number) => nodeObject(new StableBloomNode(nodeObject(input), scale));

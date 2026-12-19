@@ -1,7 +1,9 @@
 import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
-import {Box3,Vector3,Raycaster} from 'three/webgpu';
+import {Box3,SRGBColorSpace,Vector3,Raycaster} from 'three/webgpu';
 const src=new URL('../src/',import.meta.url).href;
 registerHooks({resolve(id,ctx,next){if(ctx.parentURL?.startsWith(src)&&id.startsWith('.')&&!/\.\w+$/.test(id))id+='.ts';return next(id,ctx)}});
 globalThis.window={location:{search:''}};
@@ -9,12 +11,18 @@ const {worldHeightCPU:h}=await import('../src/core/worldRegions.ts');
 const {pavingHeight}=await import('../src/core/world/railway.ts');
 const {collectForest,collectTreeTile,DEFAULT_FOREST_SEED}=await import('../src/core/forest.ts');
 const {flowersInTile}=await import('../src/core/world/wildflowers.ts');
-const {pushRailStructures}=await import('../src/components/rail/buildingCollision.ts');
+const {pushRailStructures,skiffFloor}=await import('../src/components/rail/buildingCollision.ts');
 const viaduct=await import('../src/components/rail/viaduct.ts');
 const {bakeHeights,paintRows,MAP_WIDTH,MAP_HEIGHT}=await import('../src/core/worldMapBake.ts');
 const floor=(x,z)=>h(x,z)+pavingHeight(x,z);
 const centers=[[-294,-75],[289,-70]];
-const builds=viaduct.buildLandmarks?.();
+const builds=viaduct.buildLandmarks();
+const raw=readFileSync(new URL('../public/rail/moon-boat.glb',import.meta.url));
+const asset=await new GLTFLoader().parseAsync(raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength),'');
+const imported=viaduct.mountMoonBoat?.(asset.scene,builds.userData.solidColliders);
+if(imported)builds.add(imported);
+const down=(x,z)=>new Raycaster(new Vector3(-130+x,18,87+z),new Vector3(0,-1,0))
+    .intersectObjects(imported.children.filter(m=>!['Meadow','Leaves'].includes(m.name)))[0].point.y;
 function mesh(name){const m=builds?.getObjectByName(name);assert.ok(m?.isMesh,`${name} 未建模`);return m}
 
 test('红圈的台基不被原山体穿透，台上无近景碎石、远冠，复制后仍可落脚',()=>{
@@ -81,30 +89,30 @@ test('奈芙尔左边有立体的双人船和完整同款花圈，中央不长�
  const petals=[...flowersInTile(-5,2),...flowersInTile(-4,2)].filter(p=>Math.hypot(p.x+130,p.z-87)<4.6);
  const sectors=new Set();for(const p of petals){const a=(p.x+130)/3.3,b=(p.z-87)/2.1;assert.ok(Math.hypot(a,b)>.63);sectors.add(Math.floor(Math.atan2(b,a)*8/Math.PI));}
  assert.equal(sectors.size,16);assert.ok(petals.length>55 && petals.some(p=>p.x>-128));
- const boat=mesh('弯月舟'),box=new Box3().setFromObject(boat),s=box.getSize(new Vector3());
+ assert.ok(imported,'成品船没有挂到场景');
+ const box=new Box3().setFromObject(imported),s=box.getSize(new Vector3());
  assert.ok(s.x>3.6&&s.x<5&&s.z>1.25&&s.z<2.1 && s.y>1.6);
  assert.ok(Math.abs(box.min.y-h(-130,87))<.15);
- const ray=x=>new Raycaster(new Vector3(x,18,87),new Vector3(0,-1,0)).intersectObject(boat)[0].point.y;
- assert.ok(ray(-130)<ray(-129.3)&&ray(-130)<ray(-130.7),'两道座板高于舱底');
+ assert.ok(down(.7,0)>down(0,0)+.29&&Math.abs(down(-.7,0)-down(0,0))<.005,'花舱不能有旧的第二道隐形横座');
 });
 
-test('落进船舱不被凸包弹飞，舱底、两座板与舷顶必须和模型射线同高，含周期副本',async()=>{
- const collision=await import('../src/components/rail/buildingCollision.ts');
- const solids=builds.userData.solidColliders,boat=mesh('弯月舟');
- for(const [dx,dz] of [[0,0],[768,-544]])for(const [x,z] of [[0,0],[-.7,0],[.7,0],[0,.7],[0,-.7]]){
-  const y=new Raycaster(new Vector3(-130+x,18,87+z),new Vector3(0,-1,0)).intersectObject(boat)[0].point.y;
+test('落进船舱不被凸包弹飞，舱底、座板与内舷和实际 GLB 射线同高，含周期副本',()=>{
+ assert.ok(imported,'需要实际模型的非花卉网格');
+ const solids=builds.userData.solidColliders;
+ for(const [dx,dz] of [[0,0],[768,-544]])for(const [x,z] of [[0,0],[-.7,0],[.7,0],[0,.24],[0,-.24],[.7,.25],[.7,-.25]]){
+  const y=down(x,z);
   const p={x:-130+x+dx,y:y+.001,z:87+z+dz};
   assert.equal(pushRailStructures(p,{x:0,z:0},solids),false,`落点被挤离船体 ${x},${z}`);
-  const foot=collision.skiffFloor(p.x,p.z);
-  assert.ok(Math.abs(foot-y)<.005,`脚底 ${foot} 实物 ${y}`);
+  const foot=skiffFloor(p.x,p.z);
+   assert.ok(Math.abs(foot-y)<.005,`落点(${x},${z}),脚底 ${foot} 实物 ${y}`);
  }
 });
 
 test('舷内外分别挡人，跳高后可双向翻越，不能从两头走穿',()=>{
  const push=p=>pushRailStructures(p,{x:0,z:0},builds.userData.solidColliders);
  for(const sign of [-1,1]){
-  const outside={x:-130,y:12,z:87+sign*.94};
-  assert.ok(push(outside)&&sign*(outside.z-87)>1.06);
+   const outside={x:-130,y:12,z:87+sign*.94};
+   const moved=push(outside);assert.ok(moved&&sign*(outside.z-87)>1.03,`外舷挡人 sign=${sign} moved=${moved} pos=${outside.z-87}`);
   const inside={x:-130,y:12.295,z:87+sign*.44};
   assert.ok(push(inside)&&Math.abs(inside.z-87)<.39,'内侧应挡在舱内');
   const end={x:-130+sign*1.11,y:12.595,z:87};
@@ -113,9 +121,9 @@ test('舷内外分别挡人，跳高后可双向翻越，不能从两头走穿',
  }
 });
 
-test('石台、碑和船在一个批次内各有金属与非金属表面，含凹凸和粗糙变化',()=>{
+test('石台与碑保留金属与非金属表面及凹凸和粗糙变化',()=>{
  const parts=builds.children.filter(o=>o.isMesh);
- assert.equal(parts.length,5);
+ assert.equal(parts.length,4);
  for(const m of parts){
   const mat=m.material, a=m.geometry.getAttribute('finish');
   assert.ok(a&&a.count===m.geometry.getAttribute('position').count,m.name+' 未按面区分材质');
@@ -130,46 +138,51 @@ test('石台、碑和船在一个批次内各有金属与非金属表面，含�
  }
 });
 
-test('从舷顶沿内壁下降不穿壳，前后舱中心不悬在两舷之间',async()=>{
- const {skiffFloor}=await import('../src/components/rail/buildingCollision.ts');
- const boat=mesh('弯月舟');
- for(const s of [-1,1]){
-  for(const z of [.40,.47,.53,.56,.57,.61,.64,.67,.70]){
-   const target=new Raycaster(new Vector3(-130,18,87+s*z),new Vector3(0,-1,0)).intersectObject(boat)[0].point.y;
-   const y=skiffFloor(-130,87+s*z);
-   assert.ok(y>=target-.005&&y<target+.04,`舷内 ${z}: 脚底 ${y}, 模型 ${target}`);
+test('新甲板和内舷支撑不随花冠升高',()=>{
+  assert.ok(imported);
+  for(const sign of [-1,1])for(const z of [.34,.50,.57,.63,.73]){
+   const target=down(0,sign*z),foot=skiffFloor(-130,87+sign*z);
+   assert.ok(Math.abs(foot-target)<.025,`内舷 ${z}: 支撑 ${foot}, 网格 ${target}`);
   }
-  const bottom=skiffFloor(-130+s*1.1,87);
-  assert.ok(bottom>=12.29&&bottom<12.5,`前后舱 ${bottom}`);
- }
 });
 
-test('两块横座的板端藏在船壳以内，不能刺穿外舷',()=>{
- const m=mesh('弯月舟'),a=m.geometry.attributes;
- for(const sign of [-1,1])for(const x of [-.859,.859]){
-  const hits=new Raycaster(new Vector3(-130+x,12.515,87+sign*2),new Vector3(0,0,-sign)).intersectObject(m);
-  const first=hits[0];assert.ok(first);
-  assert.notEqual(a.finish.getW(first.face.a),3,'从外侧先碰到了座板');
- }
+test('GLB 甲板、船身与座面保留冷色漆木，镶边不沾木纹，座板不穿外壳',()=>{
+  assert.ok(imported);const zones=new Set();
+  for(const m of imported.children.filter(o=>!['Meadow','Leaves'].includes(o.name))){
+    const a=m.geometry.attributes;
+    assert.equal(m.material.userData.woodGrainMap?.colorSpace,SRGBColorSpace);
+    assert.equal(m.material.userData.woodSurfaceMap?.colorSpace,'');
+    assert.equal(m.material.map,null);
+    assert.ok(m.material.colorNode&&m.material.normalNode&&m.material.roughnessNode);
+    let cold=0;
+    for(let i=0;i<a.position.count;i++){
+      const zone=a.finish.getW(i);zones.add(zone);
+      if(a.color.getZ(i)>a.color.getX(i)*1.12)cold++;
+      if(zone===0){assert.ok(a.finish.getX(i)>.5);continue;}
+      assert.equal(a.finish.getX(i),0);
+      const along=zone===3?a.position.getZ(i)-87:a.position.getX(i)+130;
+      assert.ok(Math.abs(a.uv.getX(i)-along*.58)<.0001);
+    }
+    assert.ok(cold/a.position.count>.72,m.name);
+  }
+  assert.deepEqual(zones,new Set([0,1,2,3]));
+  for(const sign of [-1,1])for(const x of [.56,.70,.84]){
+    const first=new Raycaster(new Vector3(-130+x,12.54,87+sign*2),new Vector3(0,0,-sign)).intersectObject(imported)[0];
+    assert.ok(first && first.object.name!=='Seat','横座不应穿过船壳');
+  }
 });
 
-test('船身、底板和横座分别铺真实木纹；包金、流苏不混入木材',()=>{
- const m=mesh('弯月舟'),a=m.geometry.attributes, uv=a.woodUV;
- assert.ok(uv&&uv.count===a.position.count,'没有按船板方向展开纹理');
- const spans=[[],[],[]];let plain=0;
- for(let i=0;i<uv.count;i++){
-  const w=a.finish.getW(i),x=a.position.getX(i),y=a.position.getY(i),z=a.position.getZ(i);
-  if(a.finish.getX(i)>.5||a.finish.getY(i)>.8){assert.equal(w,0);plain++;continue}
-  if(w<.9)continue;
-  const layer=Math.abs(y-12.295)<.00001?1:Math.abs(y-12.595)<.00001?2:0;
-  spans[layer].push([x,y,z,uv.getX(i),uv.getY(i)]);
- }
- assert.ok(plain>100&&spans[0].length>500);
- for(const [j,axis] of [[1,0],[2,2]]){
-  const row=spans[j];assert.ok(row.length>0);
-  const a=row[0],b=row.find(p=>Math.abs(p[axis]-a[axis])>.85&&p[2-axis]===a[2-axis]);
-  assert.ok(b&&Math.abs(b[3]-a[3])>.45&&Math.abs(b[4]-a[4])<.001,`板纹方向 ${j}`);
- }
+test('月坑花、平座与右船在邻段同步显示，不另画旧船',()=>{
+  assert.ok(imported);
+  const step=viaduct.createRailView(imported);
+  for(const [x,z] of [[-130,87],[638,-457],[0,0]]){
+    step(x,z);imported.updateMatrixWorld(true);
+    const visible=[];imported.traverseVisible(o=>{if(o.isMesh)visible.push(o)});
+    assert.equal(visible.length,x===0?0:5);
+    if(x!==0)assert.ok(visible.some(o=>o.name==='Leaves'&&o.material.vertexColors));
+    for(const m of visible){const c=new Box3().setFromObject(m).getCenter(new Vector3());assert.ok(Math.hypot(c.x-x,c.z-z)<1);}
+  }
+  assert.equal(builds.children.filter(o=>o.name==='弯月舟'&&o.isMesh).length,0);
 });
 
 test('地图上两块圆台均可认出，周边林地不被误涂',()=>{

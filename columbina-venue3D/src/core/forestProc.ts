@@ -19,7 +19,7 @@
  * 但不依赖它）。`name` 会进 `groupsByMat` 的 key，必须唯一。
  */
 import * as THREE from 'three/webgpu';
-import { vec2, vec3, vec4, float, positionLocal, positionGeometry, uv, fract, abs, clamp, mix, length, Fn, dot, smoothstep, texture, normalLocal } from 'three/tsl';
+import { vec2, vec3, vec4, float, positionLocal, positionGeometry, uv, fract, abs, clamp, mix, length, Fn, texture, normalLocal } from 'three/tsl';
 import { QNUM } from './utils/query';
 import { rockTile } from './shaders/worldHeight';
 

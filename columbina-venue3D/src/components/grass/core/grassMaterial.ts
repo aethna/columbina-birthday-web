@@ -194,7 +194,7 @@ export function createGrassMaterial(
     const wingOffset = fan.mul(height).mul(.12).mul(t);
     const lposBase = spineWithSway.add(side.mul(width.mul(shape).mul(widthFactor).mul(s).add(wingOffset)));
     const lposXZ = rotateFast(vec2(lposBase.x, lposBase.z));
-    let lpos = vec3(lposXZ.x, lposBase.y, lposXZ.y);
+    let lpos: THREE.Node = vec3(lposXZ.x, lposBase.y, lposXZ.y);
     if (cluster) {
       // The anchor is attached to the ground, not to the rotating wind phase. Offset
       // on the tangent plane (before slope alignment) to hide rows without floating.
@@ -347,7 +347,7 @@ export function createGrassMaterial(
     // Color Layering
     const clumpSeedFactor = mix(uniforms.uClumpSeedRange.x, uniforms.uClumpSeedRange.y, vClumpSeed);
     const bladeSeedFactor = mix(uniforms.uBladeSeedRange.x, uniforms.uBladeSeedRange.y, vBladeSeed);
-    let finalColor = color.mul(clumpSeedFactor).mul(bladeSeedFactor);
+    let finalColor: THREE.Node = color.mul(clumpSeedFactor).mul(bladeSeedFactor);
 
     // Height-based AO (reuse calculateAO)
     finalColor = finalColor.mul(calculateAO());

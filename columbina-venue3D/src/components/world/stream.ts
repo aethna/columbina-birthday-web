@@ -17,6 +17,10 @@ export function useRegion(x:number, z:number, radius:number, periodic=true, reta
     return active;
 }
 
+function isCloseableImage(image: unknown): image is Pick<ImageBitmap, 'close'> {
+    return typeof image === 'object' && image !== null && 'close' in image && typeof image.close === 'function';
+}
+
 // 仅供本区域独占的资源使用。共享月壤由地形的缓存释放，不能在碎石中重复释放。
 export function releaseMeshes(meshes: Iterable<Mesh>, ownsTextures=true) {
     const geometries = new Set<Mesh['geometry']>(), materials = new Set<Material>(), textures = new Set<Texture>();
@@ -30,8 +34,12 @@ export function releaseMeshes(meshes: Iterable<Mesh>, ownsTextures=true) {
         mat.dispose();
     }
     for(const geo of geometries) geo.dispose();
-    const images=new Set<ImageBitmap>();
-    for(const texture of textures) { texture.dispose(); if(texture.image?.close) images.add(texture.image); }
+    const images=new Set<Pick<ImageBitmap, 'close'>>();
+    for(const texture of textures) {
+        texture.dispose();
+        const image = texture.image;
+        if(isCloseableImage(image)) images.add(image);
+    }
     for(const image of images) image.close();
 }
 function release(group:Group,ownsTextures:boolean) {

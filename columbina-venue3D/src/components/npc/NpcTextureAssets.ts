@@ -1,4 +1,3 @@
-// @ts-expect-error 当前项目未向应用暴露 three/webgpu 类型声明。
 import * as THREE from 'three/webgpu';
 import type { ThreeMmdTextureLoader } from '@yohawing/three-mmd-loader';
 
@@ -10,12 +9,19 @@ type TextureOptions = {
     basis: () => { loadAsync(url: string): Promise<THREE.CompressedTexture> };
 };
 
+function hasRendererFeature(renderer: THREE.WebGPURenderer, name: string): boolean {
+    // @types/three 0.182 incorrectly declares Renderer.hasFeature(): void; r182 source returns boolean.
+    const hasFeature = renderer.hasFeature as unknown as ((feature: string) => boolean) | undefined;
+    return hasFeature?.call(renderer, name) ?? false;
+}
+
 /** 拦截 MMD 已解析的 URL，不替换它的邻接路径、按材质类型的缓存或销毁边界。
  * 生成器只收纯不透明的 2K 主贴图；带透明度的图仍由 MMD 按材质 UV 判断。
  * 共享的 Basis worker 归 renderer 所有，故这里不再建 worker 池、Promise 缓存。 */
 export function createNpcTextureLoader({ renderer, maxSize, assets, image, basis }: TextureOptions): ThreeMmdTextureLoader {
     if (maxSize !== 1024 && maxSize !== 2048) return image;
-    if (!renderer.hasFeature?.('texture-compression-bc') && !renderer.hasFeature?.('texture-compression-astc')) return image;
+    if (!hasRendererFeature(renderer, 'texture-compression-bc') &&
+        !hasRendererFeature(renderer, 'texture-compression-astc')) return image;
 
     async function compressed(src: string, texture: THREE.CompressedTexture) {
         const decoded = await basis().loadAsync(src);

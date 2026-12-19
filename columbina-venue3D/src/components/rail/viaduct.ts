@@ -1,4 +1,4 @@
-import { Color, DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, MeshStandardNodeMaterial, TSL, Vector3, type Object3D, type BufferGeometry, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three/webgpu';
+import { Color, DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, MeshStandardNodeMaterial, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader, TSL, Vector3, type Object3D } from 'three/webgpu';
 import { rockTile } from '../../core/shaders/worldHeight';
 import { railLength, railPoint, railPose, SCALE, stops, TILE } from '../../core/world/railway';
 import { CRATERS, worldHeightCPU } from '../../core/worldRegions';
@@ -8,9 +8,9 @@ import { sleeper, steel } from './kenneyTrack';
 import { Facets } from './sceneryMesh';
 import { addScenery } from './scenery';
 import { court, stele } from './monuments';
-import { crescentBoat } from './crescentBoat';
+import { boatCollider, paintedWood } from './crescentBoat';
 import { skiff } from '../../core/world/moonSites';
-import { structure, skiffDeck, skiffSection, type RailStructureCollider as RailSolid } from './buildingCollision';
+import { structure, type RailStructureCollider as RailSolid } from './buildingCollision';
 
 type Pier = {x: number; z: number; r: number};
 type Point = (x:number,y:number,z:number)=>Vector3;
@@ -258,54 +258,31 @@ export function buildViaduct(): Group {
     return root;
 }
 
-function unwrapSkiff(g:BufferGeometry){
-    const pos=g.getAttribute('position'),finish=g.getAttribute('finish');
-    const coord=new Float32Array(pos.count*2);
-    for(let i=0;i<pos.count;i++){
-        const zone=finish.getW(i);
-        if(!zone)continue;
-        const x=pos.getX(i)-skiff.x,y=pos.getY(i)-skiff.y,z=pos.getZ(i)-skiff.z;
-        const {bottom,top}=skiffSection(x/skiffDeck.length);
-        const board=Math.round(z/.103);
-        const u=zone===3?z:zone===2?x+board*.371:x;
-        const v=zone===3?x+(y-skiffDeck.seat):zone===2?z:(y-bottom)/(top-bottom)+Math.abs(z)*.14+(z<0?.27:0);
-        coord[i*2]=u*.72;coord[i*2+1]=v*1.12;
-    }
-    g.setAttribute('woodUV',new Float32BufferAttribute(coord,2));
-}
-function walnut(file:string){
-    const map=typeof document==='undefined'?new Texture():new TextureLoader().load('/rail/'+file+'.webp');
-    map.name=file;
-    map.wrapS=map.wrapT=RepeatWrapping;
-    map.anisotropy=4;
-    return map;
-}
-
-// Five local draws. Both wood and stone use model-local UVs on every wrapped copy.
+// Both wood and stone use model-local UVs on every wrapped copy.
 function landmarkMaterial(boat:boolean) {
     const {attribute,uv,vec2,vec3,texture,mix,smoothstep,positionLocal,bumpMap}=TSL;
     const mat=new MeshStandardNodeMaterial({vertexColors:true,side:DoubleSide});
-    mat.name=boat?'弯月舟 · 胡桃木与包金':'月坛 · 风化石与嵌铜';
+    mat.name=boat?'弯月舟 · 蓝紫漆木与银饰':'月坛 · 风化石与嵌铜';
     const f=attribute('finish','vec4'), p=uv();
     const metal=f.x,baseRough=f.y,relief=f.z;
-    const grain=texture(rockTile,p.mul(boat?2.2:3.8)).r;
-    const grit=grain.sub(.575);
     mat.metalnessNode=metal;
-    mat.roughnessNode=baseRough.sub(grit.mul(.35)).clamp(.13,.96);
-    mat.normalNode=bumpMap(grain,relief);
     if(boat){
-        // 保留材质上的贴图引用，卸载时 RailScene.dispose 会一并释放。
-        mat.map=walnut('walnut');mat.map.colorSpace=SRGBColorSpace;
-        mat.roughnessMap=walnut('walnut-surface');
-        const board=attribute('woodUV','vec2'),isWood=TSL.step(.5,f.w);
-        const surface=texture(mat.roughnessMap,board);
-        const timber=texture(mat.map,board).rgb.mul(5.2).sub(.21).max(.10);
-        const occlusion=smoothstep(.18,.83,positionLocal.y.sub(skiff.y)).mul(.34).add(.72);
-        const trim=mix(vec3(1),vec3(1.5,1.27,1.04),metal).mul(grit.mul(.37).add(1));
-        mat.colorNode=mix(trim,timber,isWood).mul(occlusion);
-        mat.normalNode=bumpMap(mix(grain,surface.r,isWood),relief);
-        mat.roughnessNode=baseRough.add(mix(grit.mul(-.35),surface.g.sub(.5).mul(.9),isWood)).clamp(.13,.96);
+        // Use real walnut grain for value/height/roughness only; vertex color remains blue-violet.
+        const diffuse=typeof document==='undefined'?new Texture():new TextureLoader().load('/rail/walnut.webp');
+        diffuse.name='walnut';diffuse.colorSpace=SRGBColorSpace;diffuse.wrapS=diffuse.wrapT=RepeatWrapping;diffuse.anisotropy=4;
+        const surfaceMap=typeof document==='undefined'?new Texture():new TextureLoader().load('/rail/walnut-surface.webp');
+        surfaceMap.name='walnut-surface';surfaceMap.wrapS=surfaceMap.wrapT=RepeatWrapping;surfaceMap.anisotropy=4;
+        mat.userData.woodGrainMap=diffuse;mat.userData.woodSurfaceMap=surfaceMap;
+        const grain=texture(diffuse,p),surface=texture(surfaceMap,p),wood=TSL.step(.5,f.w);
+        const luminance=grain.r.mul(.2126).add(grain.g.mul(.7152)).add(grain.b.mul(.0722));
+        mat.colorNode=vec3(luminance.sub(.5).mul(.78).mul(wood).add(1));
+        mat.normalNode=bumpMap(surface.r,relief.mul(wood));
+        mat.roughnessNode=baseRough.add(surface.g.sub(.5).mul(.7).mul(wood)).clamp(.24,.96);
     }else{
+        const grain=texture(rockTile,p.mul(3.8)).r;
+        const grit=grain.sub(.575);
+        mat.roughnessNode=baseRough.add(grit.mul(-.35)).clamp(.13,.96);
+        mat.normalNode=bumpMap(grain,relief);
         const vein=texture(rockTile,vec2(p.x.mul(.47).add(p.y.mul(.18)),p.y.mul(.72))).r.sub(.575);
         const chips=texture(rockTile,p).r.sub(.575);
         const wear=chips.mul(.98).add(vein.mul(1.34)).add(grit.mul(.52));
@@ -317,18 +294,42 @@ function landmarkMaterial(boat:boolean) {
     return mat;
 }
 
-/** Five local batches. They share the railway's periodic view, not its model budget. */
+/** Fixed stone batches. The asynchronously loaded boat gets its own periodic view. */
 export function buildLandmarks() {
     const root=new Group(),solids:RailSolid[]=[];
     root.name='双坛与弯月舟';root.userData.solidColliders=solids;
     const stone=landmarkMaterial(false);
     for(const i of [0,1])root.add(court(i).mesh(i?'天衡·环坛':'月晷·圆坛',stone,.17),
         stele(i,solids).mesh(i?'天衡·悬碑':'月晷·折碑',stone,.15));
-    const enamel=landmarkMaterial(true);
-    const boat=crescentBoat(solids).mesh('弯月舟',enamel,1.8);
-    unwrapSkiff(boat.geometry);
-    boat.userData.clip=84;
-    root.add(boat);
+    return root;
+}
+
+export function mountMoonBoat(root:Group,solids:RailSolid[]) {
+    const parts=['Hull','Lining','Seat','Meadow','Leaves'].map(name=>{
+        const mesh=root.getObjectByName(name) as Mesh | undefined;
+        if(!mesh?.isMesh || !mesh.geometry.attributes.color)throw Error('弯月舟缺少部件或顶点漆色');
+        return mesh;
+    });
+    const wood=landmarkMaterial(true);
+    const flowers=new MeshBasicMaterial({vertexColors:true,side:DoubleSide});
+    flowers.name='月夜花海 V4 · 白枝Siraeda';
+    for(const m of parts){
+        const geo=m.geometry,{position,color}=geo.attributes;
+        if(Array.isArray(m.material))m.material.forEach(material=>material.dispose());
+        else m.material.dispose();
+        if(m.name==='Meadow'||m.name==='Leaves')m.material=flowers;
+        else {
+            const {finish,uv}=paintedWood(m.name,position,color);
+            geo.setAttribute('finish',new Float32BufferAttribute(finish,4));
+            geo.setAttribute('uv',new Float32BufferAttribute(uv,2));
+            m.material=wood;
+        }
+        geo.translate(skiff.x,skiff.y,skiff.z);
+        m.userData.clip=84;
+    }
+    parts[0].name='弯月舟';parts[0].userData.flowerCount=parts[3].userData.flowerCount;
+    root.name='月亮船 · 右船';
+    solids.push(boatCollider());
     return root;
 }
 

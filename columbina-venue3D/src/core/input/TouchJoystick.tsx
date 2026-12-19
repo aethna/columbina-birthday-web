@@ -21,6 +21,14 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
   const knobRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const jumpId = useRef<number | null>(null);
+  const steering = useRef(false);
+  const clearSteering = () => {
+    if (!steering.current) return;
+    steering.current = false;
+    input.setAxis('horizontal', 0);
+    input.setAxis('vertical', 0);
+    for (const action of Object.values(actions)) input.setButton(action, false);
+  };
   const endJump = (e: React.PointerEvent) => {
     if (jumpId.current !== e.pointerId) return;
     jumpId.current = null;
@@ -28,6 +36,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
   };
   useEffect(() => () => {
     if (jumpId.current !== null) input.setButton(keyBindings.Space, false);
+    clearSteering();
   }, [input]);
 
   // Config (Kept from your original file)
@@ -51,6 +60,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
 
   const handleJoystickMove = (clientX: number, clientY: number) => {
     if (!containerRef.current) return;
+    steering.current = true;
 
     const rect = containerRef.current.getBoundingClientRect();
     const centerX = rect.left + rect.width / 2;
@@ -122,14 +132,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
     // Reset Visuals
     updateKnobPosition(0, 0);
     
-    // Reset Engine State
-    input.setAxis('horizontal', 0);
-    input.setAxis('vertical', 0);
-    input.setButton(actions.forward, false);
-    input.setButton(actions.backward, false);
-    input.setButton(actions.left, false);
-    input.setButton(actions.right, false);
-    input.setButton(actions.run, false);
+    clearSteering();
   };
 
   return (

@@ -4,6 +4,8 @@ import AudioButton from "./AudioButton";
 import { MiniMap } from "./MiniMap";
 import { WorldMap } from "./WorldMap";
 import { RailPanel } from './RailPanel';
+import { MoonPanel } from './MoonPanel';
+import { useMoonPanel } from '../core/world/moonPanel';
 import { useRailPanel } from '../core/world/railPanel';
 import { QuestList } from "./QuestList";
 import { InteractHint } from "./InteractHint";
@@ -21,6 +23,8 @@ export function UI() {
     const isMobile = useGameStore((state) => state.isMobile);
     const isControlEnabled = useGameStore((state) => state.isControlEnabled);
     const riding=useRailPanel(s=>s.riding);
+    const phase=useMoonPanel(s=>s.phase);
+    const ground=phase==='dock';
 
     return (
         <div style={{
@@ -37,15 +41,16 @@ export function UI() {
             {/* ★ 左上角小地图 + 方向指示。**挂在最外层**（而不是 isControlEnabled 那一层）：
                 它跟 AudioButton/SideBar 不一样，不是「操作 UI」——玩家一进场景就该看见自己在哪。
                 自己用 rAF 驱动 canvas，不参与 React 重渲染。 */}
-            <MiniMap />
+            {ground && <MiniMap />}
 
             {/* ★ M 键大地图（用户 m01512）。整张图按种子函数烘出来，进游戏就是完整的。 */}
-            <WorldMap />
-            <RailPanel />
+            {ground && <WorldMap />}
+            {ground && <RailPanel />}
+            <MoonPanel />
 
             {/* ★ 右侧任务列表（用户 m02541：「右侧新增任务列表，任务名为写邀请函」）。
                 挂最外层：任务进度跟 isControlEnabled 无关，载入/过场时也该在。 */}
-            {!riding && <QuestList />}
+            {ground && !riding && <QuestList />}
 
             {/* ★ 屏幕底部的「按 F」互动提示。数据源是 `core/game/interact.ts` 的
                 `interactState`（每帧被写），组件用 rAF 自己读，只在目标变化时 setState。 */}
@@ -67,11 +72,11 @@ export function UI() {
 
             {/* ★ 拍照 / 相册（用户 m02820：「合影功能做常态化（即界面UI做一个拍照按钮），
                 再做一个相册按钮」）。这两个是 UI 按钮，用户点名要鼠标点击。 */}
-            <PhotoBar />
+            {ground && <PhotoBar />}
             <AlbumView />
 
             {/* ★ 屏幕中央文字提示（「邀请函已寄出」这类），`pointerEvents:'none'`。 */}
-            <Toast />
+            {ground && <Toast />}
 
             {/* ★ 黑屏过渡 + 载入进度条（用户 m02762 授权：「如果刷新过程慢，卡顿，
                 可以增加黑屏淡入淡出重新载入（配载入进度条）」）。
@@ -87,7 +92,7 @@ export function UI() {
                 visibility: isControlEnabled ? 'visible' : 'hidden',
                 transition: `opacity 0.5s ease, visibility 0s linear ${isControlEnabled ? '0s' : '0.5s'}`
             }}>
-                <AudioButton />
+                {ground && <AudioButton />}
 
                 {/* ★ 2026-10-25（用户 m10834 任务2）：右上角那两个圆形按钮**整组移除**。
                     原来这里挂 `<SideBar />`，它只有一个列容器、两个 IconButton：
@@ -104,7 +109,7 @@ export function UI() {
                       · 换视角：键盘 **C** 键仍走 `App.tsx:161-163` 的
                         `useShortcut('c', toggleCameraMode)`；`window.__mmd` 那套诊断钩子不受影响。 */}
 
-                {isMobile &&
+                {isMobile && (ground || phase==='visit') &&
                     <TouchJoystick
                         input={input}
                         actions={{

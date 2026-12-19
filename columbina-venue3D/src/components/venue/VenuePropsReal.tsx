@@ -336,7 +336,7 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
         return group;
     }
 
-    const place = async (key: string, sx: number, sz: number, h: number, salt: number,
+    const place = async (key: string, sx: number, sz: number, h: number, _salt: number,
                          rot: number | null, pos: [number, number, number], sxz = 1) => {
         const g = await getAsset(key);
         if (!g) return false;

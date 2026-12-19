@@ -21,9 +21,8 @@ export function GrassSnapGrid() {
 
   const prevCellX = useRef<number | null>(null)
   const prevCellZ = useRef<number | null>(null)
-  const flashTimer = useRef(0)
 
-  useFrame((_s, dt) => {
+  useFrame(() => {
     const cellX = Math.floor(camera.position.x / GRID_CELL_SIZE)
     const cellZ = Math.floor(camera.position.z / GRID_CELL_SIZE)
     const snapX = cellX * GRID_CELL_SIZE

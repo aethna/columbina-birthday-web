@@ -21,7 +21,7 @@
  *   · `three/src/nodes/materialx/lib/mx_noise.js`
  *     `mx_perlin_noise_float_1`（3D 分支，我们的 p 是 vec3(z=0) 所以走这条）
  *       = mx_gradient_scale3d(mx_trilerp(8 个角, u,v,w))，scale3d = ×0.9820
- *     `mx_hash_int_2(x,y,z)` / `mx_bjmix` / `mx_bjfinal` / `mx_rotl32`（Bob Jenkins 整数散列）
+ *     `mx_hash_int_2(x,y,z)` / `mx_bjfinal` / `mx_rotl32`（Bob Jenkins 整数散列）
  *
  * ★ 与 GPU 的误差
  *   两边唯一的差异是 float32（GPU）与 float64（JS）。Perlin 是**连续**的（跨格不跳变），
@@ -36,27 +36,6 @@ const U = (x: number): number => x >>> 0;
 function rotl32(x: number, k: number): number {
     x = x >>> 0;
     return ((x << k) | (x >>> (32 - k))) >>> 0;
-}
-
-/**
- * `mx_bjmix(a, b, c)` —— Bob Jenkins 混合，**原地**改 a / b / c。
- * ⚠️ 必须用 `[a,b,c]` 数组接住，JS 没有引用出参。
- */
-function bjMix(v: [number, number, number]): [number, number, number] {
-    let a = v[0] >>> 0, b = v[1] >>> 0, c = v[2] >>> 0;
-    a = (a - c) >>> 0; a = (a ^ rotl32(c, 4)) >>> 0;
-    c = (c + b) >>> 0;
-    b = (b - a) >>> 0; b = (b ^ rotl32(a, 6)) >>> 0;
-    a = (a + c) >>> 0;
-    c = (c - b) >>> 0; c = (c ^ rotl32(b, 8)) >>> 0;
-    b = (b + a) >>> 0;
-    a = (a - c) >>> 0; a = (a ^ rotl32(c, 16)) >>> 0;
-    c = (c + b) >>> 0;
-    b = (b - a) >>> 0; b = (b ^ rotl32(a, 19)) >>> 0;
-    a = (a + c) >>> 0;
-    c = (c - b) >>> 0; c = (c ^ rotl32(b, 4)) >>> 0;
-    b = (b + a) >>> 0;
-    return [a, b, c];
 }
 
 /** `mx_bjfinal(a, b, c)` —— 收尾混淆，返回 uint32 */

@@ -2,7 +2,7 @@ import { BufferGeometry, Color, Float32BufferAttribute, Mesh, ShapeUtils, Vector
 
 export { Color, Vector3 };
 
-// Per-vertex finish: metal fraction, roughness, surface relief, wood grain weight.
+// Per-vertex finish: metal fraction, roughness, relief, wood zone (0 none, 1 hull, 2 deck, 3 seat).
 export type Finish=readonly [number,number,number,number];
 
 /** Static batches. Corners shared within a face only, so bevels and crystal facets stay sharp. */

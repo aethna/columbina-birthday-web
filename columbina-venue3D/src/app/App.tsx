@@ -23,6 +23,7 @@ import { AudioLoader } from 'three';
 import { QS, QNUM, QVEC } from '../core/utils/query';
 import DevStamp from '../components/DevStamp';
 import { worldHeightCPU } from '../core/worldRegions';
+import { moon } from '../core/world/moonPanel';
 
 /** ★★ 开发版状态角标开关：缺省**关**（2026-10-24 用户 12 轮任务4「左下角提示框去掉」）。
  *  需要自查功能是否生效时用 `?stamp=1` 临时打开 —— 组件本身一行没删，
@@ -194,7 +195,7 @@ export default function App() {
     const gpuError = useGameStore((state) => state.gpuError);
 
     useShortcut('c', () => {
-        toggleCameraMode();
+        if (!moon.locked) toggleCameraMode();
     });
 
     return <>
@@ -235,20 +236,23 @@ export default function App() {
                     renderer.setClearColor('#000000');
                     renderer.autoClear = true;
                     // renderer.inspector = new Inspector();
-                    renderer.setOpaqueSort((a:{object:THREE.Object3D}, b:{object:THREE.Object3D}) =>
-                        Number(a.object.name==='terrain')-Number(b.object.name==='terrain'));
+                    renderer.setOpaqueSort((a, b) =>
+                        Number(a.object?.name==='terrain')-Number(b.object?.name==='terrain'));
                     renderer.setTransparentSort(()=>0);
                     try {
                         await renderer.init();
                         protectLateDisposal(renderer, THREE.REVISION);
-                        const {device,isWebGPUBackend}=renderer.backend;
+                        // r182 exposes the native device after init; WebGL fallback has neither property.
+                        const {device,isWebGPUBackend}=renderer.backend as typeof renderer.backend & {
+                            device?:GPUDevice; isWebGPUBackend?:boolean;
+                        };
                         if (!isWebGPUBackend || !device || device.limits.maxStorageBufferBindingSize < qualityProfile.grassAxis**2*64) {
                             throw Error('Native WebGPU storage unavailable');
                         }
                         device.lost.then(({reason}:{reason:string})=>{
                             if (reason!=='destroyed') setGpuError('LOST');
                         });
-                        device.addEventListener('uncapturederror',({error}:{error:Error})=>{
+                        device.addEventListener('uncapturederror',({error})=>{
                             if (error.constructor.name==='GPUOutOfMemoryError') setGpuError('OOM');
                         });
                     } catch (err) {

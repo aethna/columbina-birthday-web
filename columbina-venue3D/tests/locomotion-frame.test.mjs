@@ -32,7 +32,7 @@ const modules = {
     uniforms: { uTime: { value: 0 } },
 };
 for (const path of ['core/utils/query', 'core/input/controls', 'core/venueRing', 'core/world/treeCollide',
-    'core/world/banquetCollision', 'core/world/ranges',
+    'core/world/banquetCollision', 'core/world/ranges', 'core/world/moonVoyage', 'core/world/moonPanel',
     'core/worldWrap', 'core/worldRegions', 'core/world/waterState', 'core/world/locomotion', 'core/world/keepOut',
     'core/game/layout', 'core/world/trip', 'components/character/config', 'components/columbina/secondaryMotion']) {
     modules[path.split('/').at(-1)] = await import(new URL(path + '.ts', src));
@@ -76,6 +76,35 @@ const step = (n = 1, hz = 30) => {
 };
 const target = { id: 'shallow', x: 0, z: -167, stopDist: 1.5, enabled: () => true, hint: () => '' };
 registerInteractable(target);
+
+test('拖住摇杆时点上船：卸载触控组件不残留前进、跑步或模拟轴',()=>{
+    const cleanup=[];
+    const saved=modules.react.useEffect;
+    modules.react.useEffect=fn=>cleanup.push(fn());
+    try {
+        const {TouchJoystick}=load('core/input/TouchJoystick.tsx');
+        const ui=TouchJoystick({input,actions:{forward:'MoveForward',backward:'MoveBackward',left:'RotateLeft',right:'RotateRight',run:'Run'}});
+        const stick=ui.props.children[0].props;
+        stick.ref.current={getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})};
+        stick.onPointerDown({pointerId:1,currentTarget:{setPointerCapture(){}},clientX:60,clientY:0});
+        assert.ok(input.isPressed('MoveForward')&&input.isPressed('Run')&&input.getAxis('vertical')>.9);
+        cleanup.forEach(fn=>fn());
+        assert.ok(!input.isPressed('MoveForward')&&!input.isPressed('Run')&&!input.getAxis('vertical')&&!input.getAxis('horizontal'));
+    } finally {modules.react.useEffect=saved;input.setAxis('vertical',0);input.setAxis('horizontal',0);input.setButton('MoveForward',false);input.setButton('Run',false);}
+});
+
+test('真实角色帧：仅空中月台启用圆墙、双脚贴台，回地面再走不受限制',()=>{
+    const {moon}=modules.moonPanel;
+    try {
+        assert.ok(moon.start({x:-130,y:12,z:87}));moon.step(20.4);
+        win.__game.warp(0,-9.4);step();
+        assert.equal(motion.groundY,26);
+        key('KeyW',true);step(30);
+        assert.ok(player.position.z>=-9.5 && player.position.z< -9.45);
+        moon.reset();win.__game.warp(0,-9.5);step(30);
+        assert.ok(player.position.z< -10 && motion.groundY<1);
+    } finally {moon.reset();key('KeyW',false);step(12);}
+});
 
 test('会场树环副本在原地推出，不能穿过树干或跳回母本',()=>{
     const {x,z,r}=modules.venueRing.treeColliders()[0];

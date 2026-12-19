@@ -89,7 +89,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-// @ts-expect-error 当前项目未向应用暴露 three/webgpu 类型声明。
+import type { WebGLRenderer } from 'three';
 import * as THREE from 'three/webgpu';
 import { disposeMmdModel, ThreeMmdLoader } from '@yohawing/three-mmd-loader';
 import { createMmdTslPipeline } from '@yohawing/three-mmd-loader/webgpu';
@@ -907,6 +907,14 @@ function safelyRelease(dispose: () => void) {
     try { dispose(); } catch (error) { console.warn('[npc] 单项释放失败，继续清理其余资源', error); }
 }
 
+function isTexture(value: unknown): value is THREE.Texture {
+    return typeof value === 'object' && value !== null && 'isTexture' in value && value.isTexture === true;
+}
+
+function isWebGPURenderer(renderer: WebGLRenderer): renderer is WebGLRenderer & THREE.WebGPURenderer {
+    return 'isWebGPURenderer' in renderer && renderer.isWebGPURenderer === true;
+}
+
 function newTexturePool(): NpcTexturePool {
     return { textures: new Set(), prepared: new WeakSet(), released: new WeakSet(), closed: false };
 }
@@ -927,9 +935,12 @@ function npcTextures(mesh: THREE.SkinnedMesh) {
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const textures = new Set<THREE.Texture>();
     for (const material of materials) {
-        const data = material.userData;
-        for (const texture of [material.map, material.gradientMap, data.mmdSphereMap?.texture ?? data.mmdSphereTexture]) {
-            if (texture?.isTexture && !texture.userData.mmdFallbackToonGradient) textures.add(texture);
+        const slots = material as THREE.Material & { map?: unknown; gradientMap?: unknown };
+        const data = material.userData as Record<string, unknown>;
+        const sphereMap = data.mmdSphereMap as { texture?: unknown } | null | undefined;
+        const sphereTexture = sphereMap?.texture ?? data.mmdSphereTexture;
+        for (const texture of [slots.map, slots.gradientMap, sphereTexture]) {
+            if (isTexture(texture) && !texture.userData.mmdFallbackToonGradient) textures.add(texture);
         }
     }
     return textures;
@@ -1384,7 +1395,9 @@ export function NpcCrowd({
                         }
 
                         if (boneBounds) disposeHooks.push(attachMmdViewBounds(scene, model.mesh, boneBounds, true));
-                        if (NPC_SHARED_SKINNING) disposeHooks.push(attachMmdSkeletonBuffers(gl, model.mesh));
+                        if (NPC_SHARED_SKINNING && isWebGPURenderer(gl)) {
+                            disposeHooks.push(attachMmdSkeletonBuffers(gl, model.mesh));
+                        }
                         if (resident) {
                             actor = {
                                 model, rawHeight: rawH, groundOffset, disposeHooks,
@@ -1532,7 +1545,11 @@ export function NpcCrowd({
                     // 全部成功才提交：挂载顺序、探针和名册保持一致，即使中途换目标或有人失败。
                     holder.updateMatrixWorld(true);
                     host.add(holder);
-                    host.children.sort((a: NpcHolder, b: NpcHolder) => rosterIndex.get(a.npcId)! - rosterIndex.get(b.npcId)!);
+                    host.children.sort((a, b) => {
+                        const indexA = a instanceof NpcHolder ? rosterIndex.get(a.npcId) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+                        const indexB = b instanceof NpcHolder ? rosterIndex.get(b.npcId) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+                        return indexA - indexB;
+                    });
                     const index = host.children.indexOf(holder);
                     L.holders.splice(index, 0, holder);
                     L.placed.splice(index, 0, {

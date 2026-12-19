@@ -58,6 +58,8 @@ import { attachMmdViewBounds, buildMmdBoneBounds } from './MmdViewBounds';
 import { bindLocomotionPose } from './locomotionPose';
 import { bindCoachPose } from './coachPose';
 import { pavingHeight, type Trip } from '../../core/world/trip';
+import { moon } from '../../core/world/moonPanel';
+import { landing } from '../../core/world/moonVoyage';
 import { createGlider } from './glider';
 import { createFootLight } from './footLight';
 import { bindSlopePose, terrainTriangles } from './slope';
@@ -4488,6 +4490,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         const preZ = g ? g.position.z : 0;
         const motion = motionRef.current;
         const ride = g?.userData.riding as Trip | undefined;
+        const visiting = moon.phase === 'visit';
         // 帧间 XZ 被外部直接改写也算换位（如 PhotoBar 初始化）；包括不足一步的短距离。
         const teleport = !ride && (motion.pendingTeleport || (posInit.current &&
             (preX !== lastPos.current.x || preZ !== lastPos.current.z)));
@@ -4688,7 +4691,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         //   ⚠️ 2026-10-09（m04735）：原来这里的门槛是 `TREE_COLS.length > 0`，
         //      而树只在**会场**有、飞船在**月球** ⇒ 若照抄，月球那侧的飞船碰撞
         //      会被整段静默跳过（和当年 `CHAR_POS[1]` 那个判据踩的是同一个坑）。
-        if (g && MOVE_ON && !frozen && moving > 0 && (TREE_COLS.length > 0 || SHIP_COL_ON || DESK_COL_ON || FOREST_COL_ON)) {
+        if (g && MOVE_ON && !visiting && !ride && !frozen && moving > 0 && (TREE_COLS.length > 0 || SHIP_COL_ON || DESK_COL_ON || FOREST_COL_ON)) {
             const dx0 = g.position.x - preX;
             const dz0 = g.position.z - preZ;
             const nominal = Math.hypot(dx0, dz0);
@@ -4795,14 +4798,19 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         if (g && MOVE_ON && !ride) {
             // 只在可操作时推开宴会桌；切蛋糕、座位、过场不被挤走。站定和跳落也要校正。
             const stepBefore = moving > 0 ? Math.hypot(g.position.x - preX, g.position.z - preZ) : 0;
-            deckY = g.userData.railCollide?.(g.position, preX, preZ) ?? -Infinity;
-            if (isControlEnabled && !locked && !frozen && !HOLD) pushBanquet(g.position, CHAR_R);
+            if (visiting) {
+                moon.constrain(g.position);
+                deckY = landing.y;
+            } else {
+                deckY = g.userData.railCollide?.(g.position, preX, preZ) ?? -Infinity;
+                if (isControlEnabled && !locked && !frozen && !HOLD) pushBanquet(g.position, CHAR_R);
+            }
             if (stepBefore > 1e-6) {
                 // 只有沿障碍物切线实际走出的距离才计入步态，正撞停下不能原地踏步。
                 moving *= Math.min(1, Math.hypot(g.position.x - preX, g.position.z - preZ) / stepBefore);
                 if (moving < .02) moving = 0;
             }
-            const wetNow = motion.contact && !jump && inPond(g.position.x, g.position.z, 0.6);
+            const wetNow = !visiting && motion.contact && !jump && inPond(g.position.x, g.position.z, 0.6);
             const pace = wetNow ? waterPaceAt(g.position.x, g.position.z) : 1;
             if (wetNow && pace < 1 && moving > 0) {
                 g.position.x = preX + (g.position.x - preX) * pace;
@@ -4857,7 +4865,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             //    `worldHeightCPU` 对会场**刻意返回 0**。所以会场的表现与改造前
             //    逐字一致 —— 这是有意的：不为了新区域制造老区域的回归。
             //    月球/浅海才是这次要修的地方，而那里 CPU 与 GPU 是严格相等的。
-            const groundY = CHAR_POS[1] + Math.max(deckY, worldHeightCPU(g.position.x, g.position.z) + pavingHeight(g.position.x, g.position.z));
+            const groundY = visiting ? landing.y : CHAR_POS[1] + Math.max(deckY, worldHeightCPU(g.position.x, g.position.z) + pavingHeight(g.position.x, g.position.z));
             let walkY = groundY + _sinkY.current;
             const slopeFinish = slopeRef.current && SETTLE_ON && (landRef.current > 0 || (landDone.current && settleT.current < 1));
             if ((moving > 0.05 || slopeFinish) && STRIDE > 1e-6) {
@@ -4890,7 +4898,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             }
             if (Number.isFinite(deckY)) walkY = Math.max(groundY, walkY);
             const { x, z } = g.position;
-            const depth = LOCOMOTION_ON ? pondDepthAt(x, z) : 0;
+            const depth = LOCOMOTION_ON && !visiting ? pondDepthAt(x, z) : 0;
             const speed = d > 1e-5 ? Math.hypot(x - preX, z - preZ) / d : 0;
             const wasAirborne = !motion.contact;
             stepLocomotion(motion, {
@@ -5361,7 +5369,6 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                     q: new THREE.Quaternion(),
                     tmp: [0, 0, 0],
                 };
-                const g0 = legRef.current;
                 console.log(`[columbina] 腿部重写 v2（关键帧曲线）就位：足 ${!!tL}/${!!tR}｜ひざ ${!!kL}/${!!kR}｜足首 ${!!aL}/${!!aR}`
                     + `｜${LEG_KEYS.length} 个关键相位｜倍率 ${LEGPOSE_GAIN}`);
             }

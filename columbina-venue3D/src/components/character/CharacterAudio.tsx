@@ -21,7 +21,7 @@ export const CharacterAudio = forwardRef<CharacterAudioHandle>((_, ref) => {
   ]);
 
   useImperativeHandle(ref, () => ({
-    playStep: (type: StepType, volume: number) => {
+    playStep: (_type: StepType, volume: number) => {
       play({
         position: characterRef?.current?.position,
         volume,

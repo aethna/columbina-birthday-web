@@ -171,6 +171,11 @@ export interface SecondaryRig {
      *  与 `landLiftAmp` 的差别：那是**高斯脉冲**，脉冲之间归零 ⇒ 低点从来没被抬过；
      *  这里给一个**常量底限**，任何时刻骨尾低于它就补抬，只作用于头发。 */
     hairFloor: number;
+    /** 发尾抬底诊断：触发次数、累加转角（弧度）、最低骨尾世界 Y、实际写回次数。 */
+    hairFloorN: number;
+    hairFloorDeg: number;
+    hairFloorMinY: number;
+    hairFloorApplied: number;
     /** 每根骨的落脚权重（0 = 不吃，1 = 满额），构建期算好。裙摆与头发各自归一 */
     landWgt: Float32Array;
     /** 外扩专用权重（**反高度梯度**：裙摆上段满额、下段降到 `spBias`）。见分类块注释 */
@@ -864,8 +869,6 @@ const _vFree = new THREE.Vector3();
 const _vAxis = new THREE.Vector3();
 const _mRot = new THREE.Matrix4();
 const _qParent = new THREE.Quaternion();
-/* ★ t16：袖向姿态读数用的欧拉临时量（只被 `measureSleevePose` 使用，不进求解循环） */
-const _eulPose = new THREE.Euler(0, 0, 0, 'YXZ');
 const _qR = new THREE.Quaternion();
 /* ★ 第二十六轮 c：链一致化用的四元数 + 三个方向临时量。
  *  为什么单独开：`_vRest` / `_vDir` / `_qR` 在同一帧里被反复改写，
@@ -923,11 +926,9 @@ const _vThighNow = new THREE.Vector3();
 
 /** 初始化：把 PMX 的静止刚体从「模型空间」反解到「宿主骨局部空间」 */
 function initColliders(rig: SecondaryRig): void {
-    const { colN, colBone, colLocal, colAxis, colPmx, colShape, colR, colHalf,
+    const { colN, colBone, colLocal, colAxis, colPmx, colShape,
         colSlack, slackMax, n, bones, restLen, restDirLocal, _cWorld, _cAxis, _cR, _cHalf } = rig;
     _mRoot.copy(rig.root.matrixWorld);
-    _vScale.setFromMatrixScale(_mRoot);
-    const S = (_vScale.x + _vScale.y + _vScale.z) / 3 || 1;
 
     for (let j = 0; j < colN; j++) {
         const b = colBone[j];
@@ -1145,6 +1146,8 @@ export interface SecondaryOptions {
     landHi?: number;
     /** 头发相对裙摆的额外增益。缺省 **1.35**（参考视频 `dHair` pp 是 `dH` 的 1.58×） */
     landHairK?: number;
+    /** 头发骨尾相对支撑面的底限（米），缺省 0 表示关闭。 */
+    hairFloor?: number;
     /** 外扩权重的下段偏置（0..1，缺省 **0.25**）。外扩权重按**反高度梯度**分布：
      *  裙摆上段满额、下段降到本值。0 = 下摆最末一截完全不吃外扩。 */
     landSpBias?: number;
@@ -1762,7 +1765,6 @@ export function createSecondaryMotion(
      *  `hemSel` = 属于下摆的 Skirt 骨；`hemWgt` = 0(最底满额)..1(窗口上界归零)。 */
     const hemSel = new Uint8Array(n);
     const hemWgt = new Float32Array(n);
-    let _nHemBones = 0;
     /** ★ 落脚脉冲真正作用的骨数（分类后填，见 `SecondaryRig.landPulse`） */
     let _nLandBones = 0;
     /* ★ 落脚脉冲的骨权重表。⚠️ 必须声明在 `if (true) {` 分类块**外面** ——
@@ -2269,7 +2271,6 @@ export function createSecondaryMotion(
                 console.log('[sechem] 下摆骨 ' + _hemTot + ' 根  y[' + hMin.toFixed(3) + ',' + hMax.toFixed(3) + '] cut=' + cutY.toFixed(3));
             }
         }
-        _nHemBones = _hemTot;
 
         /* ── ★★★ 落脚脉冲的高度权重表（见 `SecondaryRig.landPulse`）───────────
          *  选骨：**裙摆 + 头发**（落脚时两者一起上抬，参考视频实测同相位、
@@ -2831,12 +2832,12 @@ export function updateSecondary(
         colN, colSlack, _cWorld, _cAxis, _cR, _cHalf, iterations, rodSamples,
         repelD, repelW, repelStart, repelList,
         fwdLocal, sideLocal, axisSel, axisSign, axisTol, windFront, carry,
-        windHem, hemLo, hemHi, hemFwdAmp, hemSel, hemWgt,
+        windHem, hemFwdAmp, hemWgt,
         driveSel, driveAmp, driveLead, _driveRate, _drivePrev, _limbSwing, _limbMin, _limbMax, _qDrive, _limbRef, limbA, limbB,
         flareAmp, flareSpeed,
         sideAmp, sideSpeed, secdriveSel: sideSel,
-        sideOscAmp, sideOscRef, sideOf, sideOscPh,
-        landLiftAmp, landSpreadAmp, landWgt,
+        sideOscAmp, sideOf, sideOscPh,
+        landWgt,
         hairFloor } = rig;
     /* ★ 第二十六轮 T1-I6：碰撞骨棒采样比例表（见下面 `rig.collide` 段的注释）。
      *  原式 `s = sMin + (1−sMin) * (k/(rodSamples−1))` 只在最内层用到 `k`，
@@ -3823,8 +3824,6 @@ export function updateSecondary(
                         }
                     }
                     const push = Math.tan(Math.min(1.2, sideAmp * w * oscK)) * hw;
-                    /* `ol0 > 1e-4` 的守卫在上面，这里直接用倒数 */
-                    const inv0 = 1 / ol0;
                     /* ★★★ t30 第二版：外法向里**不许有前后分量**。
                      *
                      *  上面那版直接拿 `(sx0, 0, sz0)` 归一化。问题在于 `sz0` 的来源：
@@ -4090,7 +4089,7 @@ export function updateSecondary(
         if (hairSep > 0 && matGroup[i] === 1) {
             const s0 = hairSepStart[i], e0 = hairSepStart[i + 1];
             if (e0 > s0) {
-                const hxS = _vHead.x, hyS = _vHead.y, hzS = _vHead.z;
+                const hxS = _vHead.x, hzS = _vHead.z;
                 const dxS = hxS - _vRootPos.x, dzS = hzS - _vRootPos.z;
                 const olS = Math.hypot(dxS, dzS);
                 if (olS > 1e-4) {

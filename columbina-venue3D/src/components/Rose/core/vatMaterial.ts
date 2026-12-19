@@ -44,11 +44,11 @@ import {
   sampleVATNormal,
   shiftHSV,
 } from "@core";
-import { getTerrainHeight, getTerrainNormal, rotateAxis } from "../../../core/shaders/terrainHelpers";
+import { getTerrainNormal, rotateAxis } from "../../../core/shaders/terrainHelpers";
 /* ★ 世界高度（分区版） */
 import { getWorldHeight } from "../../../core/shaders/worldHeight";
 import { calculateWindStrength, safeNormalize } from "../../../core/shaders/windHelpers";
-import { uWindDir, uWindScale, uWindSpeed, uWindStrength, uTerrainAmp, uTerrainFreq, uTerrainSeed, uTime, uGlobalHueShift } from "../../../core/shaders/uniforms";
+import { uWindDir, uWindScale, uWindSpeed, uWindStrength, uTime, uGlobalHueShift } from "../../../core/shaders/uniforms";
 
 /**
  * Rose-specific VAT material.

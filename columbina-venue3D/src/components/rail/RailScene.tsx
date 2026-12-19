@@ -11,9 +11,11 @@ import { bellAt, stops } from '../../core/world/railway';
 import { tdiff, tdiffZ } from '../../core/worldWrap';
 import { createTrip, type Trip } from '../../core/world/trip';
 import { trainDetailIdle } from '../../core/quality';
-import { buildLandmarks, buildViaduct, createRailView } from './viaduct';
+import { buildLandmarks, buildViaduct, createRailView, mountMoonBoat } from './viaduct';
 import { pushRailStructures, skiffFloor } from './buildingCollision';
 import { coachCamera, makeBoarding, makeGangway, type View } from './coachView';
+import { mountMoonFlight } from './moonFlight';
+import { moon } from '../../core/world/moonPanel';
 
 function dispose(root:T.Object3D) {
     root.removeFromParent();
@@ -27,6 +29,7 @@ function dispose(root:T.Object3D) {
     for(const g of geometries)g.dispose();
     for(const m of materials){
         for(const t of Object.values(m) as T.Texture[])if(t?.isTexture)textures.add(t);
+        for(const t of [m.userData.woodGrainMap,m.userData.woodSurfaceMap])if(t?.isTexture)textures.add(t);
         m.dispose();
     }
     for(const t of textures){
@@ -71,7 +74,8 @@ function cars(root:T.Group,detail:boolean){
     }};
 }
 
-function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
+function mount(scene:T.Scene,canvas:HTMLCanvasElement,renderer:Parameters<typeof mountMoonFlight>[1]) {
+    const flight=mountMoonFlight(scene,renderer,canvas);
     const line=buildViaduct(),r=createTrip(line.userData.piers),loader=new GLTFLoader();
     const landmarks=buildLandmarks();
     line.add(landmarks);
@@ -82,6 +86,16 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
     const models: Array<ReturnType<typeof cars>|undefined>=[];
     const loading=[false,false],failed=[false,false];
     let disposed=false,owner:T.Group|null=null,cameraMode=CameraMode.Follow;
+    let boatView:ReturnType<typeof createRailView>|undefined;
+    loader.loadAsync('/rail/moon-boat.glb').then(({scene:asset}:{scene:T.Group})=>{
+        if(disposed){dispose(asset);return;}
+        try {
+            const boat=mountMoonBoat(asset,line.userData.solidColliders);
+            boatView=createRailView(boat);
+            landmarks.add(boat);
+            flight.attach(boat);
+        }catch(error){dispose(asset);throw error;}
+    }).catch((error:unknown)=>console.warn('弯月舟加载失败',error));
     let dist=36,yaw=0,pitch=0,view:View='cabin',inside:View='cabin';
     let insideYaw=0,insidePitch=0;
     let drag=-1,px=0,py=0,board=false,call=false,wasRiding=false;
@@ -111,7 +125,7 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
     }
     function action(key:RailAction){
         const s=game.getState(),p=s.characterRef?.current;
-        if(!p||modal()||fade)return;
+        if(!p||moon.active||modal()||fade)return;
         if(!r.player){
             const m=p.userData.locomotion;
             if(!m?.canInteract||!m.contact||m.pendingTeleport||interactState.id)return;
@@ -174,7 +188,7 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
     function collide(p:T.Vector3,preX:number,preZ:number){
         r.collide(p);
         pushRailStructures(p,line.position,line.userData.solidColliders,preX,preZ);
-        return skiffFloor(p.x-line.position.x,p.z-line.position.z);
+        return boatView?skiffFloor(p.x-line.position.x,p.z-line.position.z):-Infinity;
     }
     function nearestBell(bell:T.Vector3){
         if(!owner)return pin.copy(bell);
@@ -240,7 +254,9 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
                 }
             }
             const m=p.userData.locomotion;
-            const free=!r.player&&!fade&&!modal()&&m?.canInteract&&m.contact&&!m.pendingTeleport&&!interactState.id;
+            const unlocked=!!(!r.player&&!fade&&!modal()&&m?.canInteract&&m.contact&&!m.pendingTeleport);
+            flight.tick(dt,p,unlocked);
+            const free=unlocked&&!moon.active&&!interactState.id;
             board=!!(free&&models[1]&&r.closeToDoor(x,z));
             call=!!(free&&bell&&!board);
             const prev=ui.getState();
@@ -251,7 +267,10 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
         },
         camera(c:T.Camera){
             if(r.player)coachCamera(c,r,view,yaw,pitch,dist);
+            flight.camera(c);
             updateRailView(c.position.x,c.position.z);
+            if(!moon.active)boatView?.(c.position.x,c.position.z);
+            else return;
             if(r.player)return;
             const marker=stationMarker.current;
             if(!marker||!owner)return;
@@ -281,14 +300,14 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement) {
             if(owner)delete owner.userData.railCollide;
             if(r.player){r.release();game.getState().setCameraMode(cameraMode);}
             game.getState().releasePointer('rail');game.getState().releasePointer('rail-fade');ui.setState(ui.getInitialState(),true);
-            dispose(line);for(const m of models)if(m)dispose(m.root);
+            flight.dispose();dispose(line);for(const m of models)if(m)dispose(m.root);
         },
     };
 }
 
 export function RailScene(){
     const {scene,gl}=useThree(),live=useRef<ReturnType<typeof mount>|null>(null);
-    useEffect(()=>{const app=mount(scene,gl.domElement);live.current=app;return ()=>{live.current=null;app.dispose();};},[scene,gl]);
+    useEffect(()=>{const app=mount(scene,gl.domElement,gl as unknown as Parameters<typeof mountMoonFlight>[1]);live.current=app;return ()=>{live.current=null;app.dispose();};},[scene,gl]);
     useFrame((_,dt)=>live.current?.tick(dt),-2);
     // 在 drei 的 -1 相机更新后、草地剔除与后处理之前接管。
     useFrame(({camera})=>live.current?.camera(camera),-.5);

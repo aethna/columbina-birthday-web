@@ -1,9 +1,31 @@
-// @ts-expect-error 当前项目未向应用暴露 three/webgpu 类型声明。
 import * as THREE from 'three/webgpu';
 import type { ThreeMmdLoader } from '@yohawing/three-mmd-loader';
 
 export type NpcModel = Awaited<ReturnType<ThreeMmdLoader['loadModel']>>;
 type Point = { x: number; z: number };
+type ImageDimensions = { width: number; height: number };
+
+function imageDimensions(value: unknown): ImageDimensions | null {
+    if (typeof value !== 'object' || value === null || !('width' in value) || !('height' in value) ||
+        typeof value.width !== 'number' || typeof value.height !== 'number') return null;
+    return { width: value.width, height: value.height };
+}
+
+function isDrawableImage(value: unknown): value is CanvasImageSource & ImageDimensions {
+    return imageDimensions(value) !== null && typeof value === 'object' && value !== null && !('data' in value);
+}
+
+function isPerspectiveCamera(camera: THREE.Camera): camera is THREE.PerspectiveCamera {
+    return 'isPerspectiveCamera' in camera && camera.isPerspectiveCamera === true;
+}
+
+function isWebGPUBackend(value: unknown): value is { isWebGPUBackend: true } {
+    return typeof value === 'object' && value !== null && 'isWebGPUBackend' in value && value.isWebGPUBackend === true;
+}
+
+function isCompressedTexture(texture: THREE.Texture): texture is THREE.CompressedTexture {
+    return 'isCompressedTexture' in texture && texture.isCompressedTexture === true;
+}
 
 /** 只挑下一个名册索引，不重排站位、姓名、任务和待机相位；每轮都读最新目标。 */
 export function nextNpcIndex(pending: Set<number>, defs: readonly { id: string }[], spots: readonly Point[],
@@ -71,6 +93,7 @@ const eye = new THREE.Vector3();
 
 export function updateNpcActivity(holders: NpcHolder[], camera: THREE.Camera, screenHeight: number,
     time: number, target?: string | null) {
+    const perspective = isPerspectiveCamera(camera);
     camera.updateWorldMatrix(true, false);
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
@@ -82,9 +105,9 @@ export function updateNpcActivity(holders: NpcHolder[], camera: THREE.Camera, sc
         sphere.center.y += holder.height * .5;
         sphere.radius = Math.max(2, holder.height * 1.5);
         const distance = eye.distanceTo(sphere.center);
-        const inView = !camera.isPerspectiveCamera || frustum.intersectsSphere(sphere);
+        const inView = !perspective || frustum.intersectsSphere(sphere);
         const first = !Number.isFinite(holder.lastUpdate);
-        const full = distance < 12 || holder.npcId === target || !camera.isPerspectiveCamera;
+        const full = distance < 12 || holder.npcId === target || !perspective;
         const pixels = holder.height * focalPixels / Math.max(distance, .01);
         const period = pixels < 24 ? .125 : pixels < 48 ? .05 : 0;
         holder.active = first || full || (inView && (!holder.inView || time < holder.lastUpdate ||
@@ -122,13 +145,15 @@ export function waitForNpcFrame(signal: AbortSignal, doc = document, win = windo
 export function limitNpcTexture(texture: THREE.Texture, maxSize: number,
     makeCanvas = () => document.createElement('canvas')) {
     const img = texture.image;
-    if (!img || img.data || texture.isCompressedTexture || texture.mipmaps?.length ||
-        !(img.width > 0 && img.height > 0 && maxSize > 0 && Math.max(img.width, img.height) > maxSize)) return false;
+    const dimensions = imageDimensions(img);
+    if (!isDrawableImage(img) || isCompressedTexture(texture) || texture.mipmaps?.length ||
+        !(dimensions && dimensions.width > 0 && dimensions.height > 0 && maxSize > 0 &&
+            Math.max(dimensions.width, dimensions.height) > maxSize)) return false;
     try {
         const canvas = makeCanvas();
-        const factor = maxSize / Math.max(img.width, img.height);
-        canvas.width = Math.max(1, Math.round(img.width * factor));
-        canvas.height = Math.max(1, Math.round(img.height * factor));
+        const factor = maxSize / Math.max(dimensions.width, dimensions.height);
+        canvas.width = Math.max(1, Math.round(dimensions.width * factor));
+        canvas.height = Math.max(1, Math.round(dimensions.height * factor));
         const ctx = canvas.getContext('2d');
         if (!ctx) return false;
         ctx.imageSmoothingQuality = 'high';
@@ -150,16 +175,16 @@ export async function prepareNpcTextures(gl: THREE.WebGPURenderer, textures: Set
     prepared: WeakSet<THREE.Texture>, signal: AbortSignal, options: UploadOptions) {
     const stats = { batches: 0, resized: 0, bytes: 0, failures: 0 };
     let batchBytes = 0;
-    const warm = options.warm && gl.backend?.isWebGPUBackend && typeof gl.initTexture === 'function';
+    const warm = options.warm && isWebGPUBackend(gl.backend) && typeof gl.initTexture === 'function';
     for (const texture of textures) {
         if (signal.aborted) break;
         if (prepared.has(texture)) continue;
-        const image = texture.image;
-        if (!(image?.width > 0 && image?.height > 0)) continue;
+        const image = imageDimensions(texture.image);
+        if (!image || !(image.width > 0 && image.height > 0)) continue;
         const size = Math.max(image.width, image.height);
         if (!warm && !(size > options.maxSize)) continue;
         // 压缩图直接拷贝全部 mip；普通图按原始 RGBA 估算拷贝/缩图工作量。
-        const compressed = texture instanceof THREE.CompressedTexture && texture.mipmaps?.length
+        const compressed = isCompressedTexture(texture) && texture.mipmaps?.length
             ? texture.mipmaps.reduce((n: number, mip: { data: ArrayBufferView }) => n + mip.data.byteLength, 0)
             : 0;
         const bytes = compressed || image.width * image.height * 4;
@@ -175,7 +200,8 @@ export async function prepareNpcTextures(gl: THREE.WebGPURenderer, textures: Set
         try {
             gl.initTexture(texture);
             prepared.add(texture);
-            stats.bytes += compressed || texture.image.width * texture.image.height * 4;
+            const uploadedImage = imageDimensions(texture.image) ?? image;
+            stats.bytes += compressed || uploadedImage.width * uploadedImage.height * 4;
         } catch { stats.failures++; } // 回退到首次绘制时由渲染器上传。
     }
     return stats;

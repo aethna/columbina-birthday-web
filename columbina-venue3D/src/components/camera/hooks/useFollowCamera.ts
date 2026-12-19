@@ -247,6 +247,8 @@ export function useFollowCamera({
       delete characterRef.current.userData.railExitView;
       lead.x = lead.z = 0;
       controlsRef.current.setLookAt(x + exit.x, y + exit.y, z + exit.z, x, followTargetY(s,y), z, false);
+      // drei already ran its -1 update. Commit this cut now, not on the next frame.
+      controlsRef.current.update(0);
       return;
     }
     // 进场偏构图在首次移动后交回原跟随中心。传送瞬移锚点，不旋转镜头、不扫过整张地图。
