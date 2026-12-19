@@ -3,9 +3,9 @@
     class="audio-toggle"
     :class="{ playing }"
     type="button"
-    :aria-label="playing ? '关闭背景音乐' : '播放背景音乐'"
+    :aria-label="t(playing ? '关闭背景音乐' : '播放背景音乐')"
     :aria-pressed="playing"
-    :title="playing ? '关闭背景音乐' : '播放背景音乐'"
+    :title="t(playing ? '关闭背景音乐' : '播放背景音乐')"
     @click="toggle"
   >
     <svg class="audio-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -21,6 +21,9 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
 
 /* 用 Web Audio + .bin 资源播放：
    1) 页面上没有 <audio> 元素；
@@ -33,7 +36,6 @@ const VOLUME = 0.5
 const playing = ref(true)
 
 let ctx = null
-let rawBuffer = null
 let decoded = null
 let source = null
 let gainNode = null
@@ -63,10 +65,7 @@ function loadBuffer() {
   if (!c) return Promise.resolve(null)
   loading = fetch(BGM_URL)
     .then((res) => res.arrayBuffer())
-    .then((buf) => {
-      rawBuffer = buf
-      return c.decodeAudioData(buf.slice(0))
-    })
+    .then((buf) => c.decodeAudioData(buf.slice(0)))
     .then((b) => { decoded = b; return b })
     .catch(() => { loading = null; return null })
   return loading

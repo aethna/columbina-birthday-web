@@ -10,20 +10,22 @@
         loading="lazy"
       />
       <span v-else class="ua-avatar ua-avatar-fallback" aria-hidden="true">☾</span>
-      <span class="ua-name" :title="user.nickname || ''">{{ user.nickname || '哥伦比娅的朋友' }}</span>
-      <button class="ua-out" type="button" title="退出登录" @click="onLogout">退出</button>
+      <span class="ua-name" :title="user.nickname || ''">{{ user.nickname || t('哥伦比娅的朋友') }}</span>
+      <button class="ua-out" type="button" :title="t('退出登录')" @click="onLogout">{{ t('退出') }}</button>
     </template>
-    <a v-else-if="ready" class="ua-login" :href="loginHref(returnTo)">登录</a>
+    <a v-else-if="ready" class="btn ua-login" :href="loginHref(returnTo)">{{ t('登录') }}</a>
   </div>
 </template>
 
 <script setup>
 import { useAuth } from '../composables/useAuth'
+import { useI18n } from '../i18n'
 
 /* returnTo：登录成功后要跳回的站内目标（由 App 按当前视图算好传进来） */
 defineProps({ returnTo: { type: String, default: '/' } })
 
 const { user, ready, loginHref, logout } = useAuth()
+const { t } = useI18n()
 
 async function onLogout() {
   await logout()
@@ -42,12 +44,10 @@ async function onLogout() {
   font-family:var(--sans);color:#d9e4fb;
 }
 .ua-login{
-  display:inline-flex;align-items:center;height:34px;padding:0 18px;border-radius:999px;
-  font-size:13px;letter-spacing:.12em;text-decoration:none;color:var(--bg);
-  background:linear-gradient(135deg,var(--gold),#f0d9a8);
-  box-shadow:0 4px 18px rgba(230,200,138,.3);transition:transform .3s,box-shadow .3s;
+  height:34px;padding:0 18px;font-family:var(--sans);font-size:13px;letter-spacing:.12em;
+  box-shadow:0 4px 18px rgba(230,200,138,.3);
 }
-.ua-login:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(230,200,138,.44)}
+.ua-login:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 8px 24px rgba(230,200,138,.44)}
 .ua-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;border:1px solid rgba(194,211,246,.4);flex:none}
 .ua-avatar-fallback{display:grid;place-items:center;color:var(--gold);font-size:14px;background:rgba(157,184,232,.14)}
 .ua-name{

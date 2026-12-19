@@ -14,18 +14,18 @@
     >
       <input ref="inputEl" class="hidden-input" type="file" multiple :accept="accept" @change="onPick" />
       <span class="drop-icon">☁</span>
-      <p class="drop-main">点击选择文件，或把文件拖到这里</p>
-      <p class="drop-hint">支持大文件断点续传 · 单个文件最大 {{ maxMB }} MB · 最多 {{ maxFiles }} 个</p>
+      <p class="drop-main">{{ t('点击选择文件，或把文件拖到这里') }}</p>
+      <p class="drop-hint">{{ t(`支持大文件断点续传 · 单个文件最大 ${maxMB} MB · 最多 ${maxFiles} 个`) }}</p>
     </div>
 
-    <p v-if="resumeHint" class="resume">检测到未完成的上传「{{ resumeHint }}」，重新选择同一个文件即可接着传。</p>
+    <p v-if="resumeHint" class="resume">{{ t(`检测到未完成的上传「${resumeHint}」，重新选择同一个文件即可接着传。`) }}</p>
 
     <ul v-if="items.length" class="list">
       <li v-for="it in items" :key="it.key">
         <div class="row">
           <span class="name" :title="it.file.name">{{ it.file.name }}</span>
           <span class="size">{{ prettySize(it.file.size) }}</span>
-          <button type="button" class="x" aria-label="移除" @click="remove(it)">✕</button>
+          <button type="button" class="x" :aria-label="t('移除')" @click="remove(it)">✕</button>
         </div>
         <div class="bar-row">
           <div class="bar"><i :style="{ width: it.percent + '%' }"></i></div>
@@ -33,14 +33,14 @@
         </div>
         <div class="state" :class="it.status">
           <template v-if="it.status === 'done'">
-            <template v-if="it.existing">原有附件 ✓　<span class="dim">不改动就保持原样</span></template>
-            <template v-else>已上传 ✓　<span class="dim">{{ doneText(it) }}</span></template>
+            <template v-if="it.existing">{{ t('原有附件 ✓') }}　<span class="dim">{{ t('不改动就保持原样') }}</span></template>
+            <template v-else>{{ t('已上传 ✓') }}　<span class="dim">{{ doneText(it) }}</span></template>
           </template>
-          <template v-else-if="it.status === 'error'">{{ it.error || '上传失败' }}　<button type="button" class="retry" @click="retry(it)">重试</button></template>
+          <template v-else-if="it.status === 'error'">{{ t(it.error || '上传失败') }}　<button type="button" class="retry" @click="retry(it)">{{ t('重试') }}</button></template>
           <template v-else-if="it.status === 'uploading'">
-            上传中 · <b class="spd">{{ formatSpeed(it.speed) }}</b> · {{ prettySize(sentBytes(it)) }} / {{ prettySize(it.file.size) }}
+            {{ t('上传中') }} · <b class="spd">{{ formatSpeed(it.speed) }}</b> · {{ prettySize(sentBytes(it)) }} / {{ prettySize(it.file.size) }}
           </template>
-          <template v-else>等待上传…</template>
+          <template v-else>{{ t('等待上传…') }}</template>
         </div>
       </li>
     </ul>
@@ -50,6 +50,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { createUpload, getUpload, putChunk, completeUpload } from '../api/client.js'
+import { prettySize } from '../utils/format.js'
+import { useI18n } from '../i18n.js'
 
 const props = defineProps({
   maxFiles: { type: Number, default: 5 },
@@ -59,6 +61,7 @@ const props = defineProps({
   initial: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['change'])
+const { t } = useI18n()
 
 const PENDING_KEY = 'cb_pending_uploads_v1'
 const CHUNK_FALLBACK = 4 * 1024 * 1024
@@ -77,7 +80,7 @@ function loadPending() {
     const raw = localStorage.getItem(PENDING_KEY)
     const arr = raw ? JSON.parse(raw) : []
     return Array.isArray(arr) ? arr : []
-  } catch (e) { return [] }
+  } catch { return [] }
 }
 
 function savePending() {
@@ -88,7 +91,7 @@ function savePending() {
     const keep = loadPending().filter((p) => !items.value.some((it) => it.uploadId === p.uploadId))
     const merged = keep.concat(arr)
     localStorage.setItem(PENDING_KEY, JSON.stringify(merged.slice(0, 20)))
-  } catch (e) { /* 忽略隐私模式下的写入失败 */ }
+  } catch { /* 忽略隐私模式下的写入失败 */ }
 }
 
 function findPending(file) {
@@ -99,7 +102,7 @@ function dropPending(uploadId) {
   try {
     const arr = loadPending().filter((p) => p.uploadId !== uploadId)
     localStorage.setItem(PENDING_KEY, JSON.stringify(arr))
-  } catch (e) { /* 忽略 */ }
+  } catch { /* 忽略 */ }
 }
 
 onMounted(() => {
@@ -332,17 +335,9 @@ function tick(it) {
 
 /* ---------------- 展示 ---------------- */
 
-function prettySize(n) {
-  const v = Number(n) || 0
-  if (v < 1024) return `${v} B`
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
-  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`
-  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`
-}
-
 function formatSpeed(bytesPerSec) {
   const v = Number(bytesPerSec) || 0
-  if (v <= 0) return '测速中…'
+  if (v <= 0) return t('测速中…')
   if (v < 1024) return `${Math.round(v)} B/s`
   if (v < 1024 * 1024) return `${(v / 1024).toFixed(0)} KB/s`
   return `${(v / 1024 / 1024).toFixed(1)} MB/s`
@@ -350,14 +345,14 @@ function formatSpeed(bytesPerSec) {
 
 function formatDuration(ms) {
   const s = Math.max(1, Math.round(ms / 1000))
-  if (s < 60) return `${s} 秒`
+  if (s < 60) return t(`${s} 秒`)
   const m = Math.floor(s / 60)
-  return `${m} 分 ${s % 60} 秒`
+  return t(`${m} 分 ${s % 60} 秒`)
 }
 
 function doneText(it) {
   if (!it.elapsedMs) return ''
-  return `用时 ${formatDuration(it.elapsedMs)} · 平均 ${formatSpeed(it.avgSpeed)}`
+  return t(`用时 ${formatDuration(it.elapsedMs)} · 平均 ${formatSpeed(it.avgSpeed)}`)
 }
 
 onBeforeUnmount(() => { savePending() })

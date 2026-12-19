@@ -4,26 +4,36 @@
       <div class="cols">
         <div class="reveal">
           <div class="eyebrow">About</div>
-          <h2>一场献给月亮的<br>生日企划</h2>
-          <p>哥伦比娅·希珀塞莱尼娅，前至冬愚人众第三席「<b>少女</b>」，如今的三月女神。她生于挪德卡莱的月光之下，歌声与夜色是她与世界之间，最温柔的丝线。而在朋友们的帮助下，她找到了家在何处。</p>
+          <h2>{{ t('一场献给月亮的') }}<br>{{ t('生日企划') }}</h2>
+          <p>{{ t('哥伦比娅·希珀塞莱尼娅，前至冬愚人众第三席「') }}<b>{{ t('少女') }}</b>{{ t('」，如今的三月女神。她生于挪德卡莱的月光之下，歌声与夜色是她与世界之间，最温柔的丝线。而在朋友们的帮助下，她找到了家在何处。') }}</p>
 
-          <blockquote class="quote">「月下的世界终将再次明朗」<small>—— 2027 · 三月交辉之时</small></blockquote>
+          <blockquote class="quote">{{ t('「月下的世界终将再次明朗」') }}<small>{{ t('—— 2027 · 三月交辉之时') }}</small></blockquote>
         </div>
         <div class="card reveal">
-          <h3><span>哥伦比娅·希珀塞莱尼娅</span>角色档案</h3>
+          <h3><span>{{ t('哥伦比娅·希珀塞莱尼娅') }}</span>{{ t('角色档案') }}</h3>
           <ul>
-            <li>她是天，她是光，我们唯一的信仰</li>
-            <li>前愚人众第三席，代号：「少女」</li>
-            <li>三月女神</li>
-            <li>生日：1月14日</li>
-            <li>标志：镂空眼罩 · 翅膀头饰</li>
-            <li>家：挪德卡莱·银月之庭</li>
+            <li v-for="line in PROFILE_ITEMS" :key="line">{{ t(line) }}</li>
           </ul>
         </div>
       </div>
     </div>
   </section>
 </template>
+
+<script setup>
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
+
+const PROFILE_ITEMS = [
+  '她是天，她是光，我们唯一的信仰',
+  '前愚人众第三席，代号：「少女」',
+  '三月女神',
+  '生日：1月14日',
+  '标志：镂空眼罩 · 翅膀头饰',
+  '家：挪德卡莱·银月之庭',
+]
+</script>
 
 <style scoped>
 /* ---------- 介绍 ---------- */

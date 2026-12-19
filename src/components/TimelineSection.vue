@@ -2,27 +2,49 @@
   <section>
     <div class="wrap">
       <div class="eyebrow reveal">Schedule</div>
-      <h2 class="reveal">企划时间线</h2>
+      <h2 class="reveal">{{ t('企划时间线') }}</h2>
       <div class="timeline">
-        <div class="tl-item done reveal">
-          <div class="tl-date">2026 · 秋</div>
-          <h3>企划筹备</h3>
-          <p>确定企划方向，搭建宣传小站，公开征集参与。</p>
-        </div>
-        <div class="tl-item reveal">
-          <div class="tl-date">2026 · 冬</div>
-          <h3>创作进行时</h3>
-          <p>企划内容创作中，欢迎提出宝贵建议</p>
-        </div>
-        <div class="tl-item reveal">
-          <div class="tl-date">2027 · 1月14日</div>
-          <h3>新月再梦听羽生</h3>
-          <p>全部产出正式公开。生日快乐！哥伦比娅！</p>
+        <div
+          v-for="item in TIMELINE"
+          :key="item.date"
+          class="tl-item reveal"
+          :class="{ done: item.done }"
+        >
+          <div class="tl-date">{{ t(item.date) }}</div>
+          <h3>{{ t(item.title) }}</h3>
+          <p>{{ t(item.desc) }}</p>
         </div>
       </div>
     </div>
   </section>
 </template>
+
+<script setup>
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
+
+const TIMELINE = [
+  {
+    date: '2026 · 秋',
+    title: '企划筹备',
+    desc: '确定企划方向，搭建宣传小站，公开征集参与。',
+    done: true,
+  },
+  {
+    date: '2026 · 冬',
+    title: '创作进行时',
+    desc: '企划内容创作中，欢迎提出宝贵建议',
+    done: false,
+  },
+  {
+    date: '2027 · 1月14日',
+    title: '新月再梦听羽生',
+    desc: '全部产出正式公开。生日快乐！哥伦比娅！',
+    done: false,
+  },
+]
+</script>
 
 <style scoped>
 /* ---------- 时间线 ---------- */

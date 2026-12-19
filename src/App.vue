@@ -4,6 +4,7 @@
   <div class="vignette"></div>
 
   <AudioToggle v-if="view !== 'admin'" />
+  <LanguageSwitcher />
   <UserAuth v-if="view !== 'admin' && view !== 'login'" :return-to="authReturnTo" />
 
   <template v-if="view === 'login'">
@@ -30,11 +31,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import SkyCanvas from './components/SkyCanvas.vue'
 import AudioToggle from './components/AudioToggle.vue'
+import LanguageSwitcher from './components/LanguageSwitcher.vue'
 import UserAuth from './components/UserAuth.vue'
-import LoginPage from './components/LoginPage.vue'
 import HeroSection from './components/HeroSection.vue'
 import IntroSection from './components/IntroSection.vue'
 import WorksSection from './components/WorksSection.vue'
@@ -44,9 +45,12 @@ import CtaSection from './components/CtaSection.vue'
 import SiteFooter from './components/SiteFooter.vue'
 import JoinModal from './components/JoinModal.vue'
 import LandscapeGate from './components/LandscapeGate.vue'
-import SubmitPage from './components/SubmitPage.vue'
-import AdminPage from './components/AdminPage.vue'
 import { useAuth } from './composables/useAuth'
+
+/* 次级整页视图（登录 / 报名投稿 / 管理后台）按需异步分包，避免普通首页访客加载后台与上传逻辑 */
+const LoginPage = defineAsyncComponent(() => import('./components/LoginPage.vue'))
+const SubmitPage = defineAsyncComponent(() => import('./components/SubmitPage.vue'))
+const AdminPage = defineAsyncComponent(() => import('./components/AdminPage.vue'))
 
 const joinOpen = ref(false)
 const { user, ready, load: loadAuth } = useAuth()
@@ -120,17 +124,20 @@ function onHashChange() {
   }
 }
 
-/* 滚动显现 */
+/* 滚动显现（单实例复用，卸载时 disconnect） */
+let revealObserver = null
 function observeReveals() {
-  const io = new IntersectionObserver((es) => {
-    es.forEach((e) => {
-      if (e.isIntersecting) {
-        e.target.classList.add('in')
-        io.unobserve(e.target)
-      }
-    })
-  }, { threshold: 0.12 })
-  document.querySelectorAll('.reveal:not(.in)').forEach((el) => io.observe(el))
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver((es) => {
+      es.forEach((e) => {
+        if (e.isIntersecting) {
+          e.target.classList.add('in')
+          revealObserver.unobserve(e.target)
+        }
+      })
+    }, { threshold: 0.12 })
+  }
+  document.querySelectorAll('.reveal:not(.in)').forEach((el) => revealObserver.observe(el))
 }
 
 onMounted(() => {
@@ -139,5 +146,11 @@ onMounted(() => {
   nextTick(observeReveals)
 })
 
-onBeforeUnmount(() => window.removeEventListener('hashchange', onHashChange))
+onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', onHashChange)
+  if (revealObserver) {
+    revealObserver.disconnect()
+    revealObserver = null
+  }
+})
 </script>

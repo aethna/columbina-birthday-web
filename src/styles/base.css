@@ -1,6 +1,6 @@
 /* ============================================================
-   新月再梦听羽生 · 全局公共样式（由原 index.html 原样迁移）
-   仅包含：变量、reset、背景层、通用区块工具类
+   新月再梦听羽生 · 全局公共样式
+   包含：设计变量、reset、背景层、通用区块工具类、公共按钮原子类
    ============================================================ */
 :root{
   --bg:#05070f;
@@ -40,7 +40,7 @@ body{
   background:radial-gradient(ellipse at 50% 20%,transparent 40%,rgba(3,5,12,.75) 100%);
 }
 
-/* ---------- 通用 ---------- */
+/* ---------- 通用布局与排版 ---------- */
 .wrap{position:relative;z-index:2;max-width:1080px;margin:0 auto;padding:0 32px}
 section{position:relative;padding:96px 0}
 .reveal{opacity:0;transform:translateY(28px);transition:opacity 1s cubic-bezier(.2,.6,.2,1),transform 1s cubic-bezier(.2,.6,.2,1)}
@@ -58,6 +58,29 @@ hr.orn{
   border:none;height:1px;margin:0 auto 26px;width:120px;
   background:linear-gradient(90deg,transparent,var(--blue-deep),transparent);
 }
+.mono{font-family:ui-monospace,Consolas,monospace;color:var(--moon)}
+
+/* ---------- 公共鎏金与幽灵按钮 ---------- */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:15px 42px;border-radius:99px;
+  font-family:var(--serif);font-size:16px;letter-spacing:.2em;color:var(--bg);
+  background:linear-gradient(135deg,var(--gold),#f0d9a8);text-decoration:none;
+  border:none;cursor:pointer;
+  box-shadow:0 8px 34px rgba(230,200,138,.28);
+  transition:transform .35s,box-shadow .35s,opacity .3s,color .3s,border-color .3s;
+}
+.btn:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 14px 44px rgba(230,200,138,.4)}
+.btn:disabled{opacity:.42;cursor:not-allowed;box-shadow:none;transform:none}
+.btn .arr{transition:transform .35s}
+.btn:hover:not(:disabled) .arr{transform:translateX(5px)}
+.btn.small{padding:11px 26px;font-size:14px;letter-spacing:.12em}
+.btn.danger{background:linear-gradient(135deg,#c96a6a,#e08b8b);color:#1a0d0d;box-shadow:0 8px 30px rgba(201,106,106,.25)}
+.btn.danger:hover:not(:disabled){box-shadow:0 12px 38px rgba(201,106,106,.38)}
+.btn.ghost{
+  background:none;border:1px solid rgba(157,184,232,.3);color:var(--ink-dim);
+  box-shadow:none;
+}
+.btn.ghost:hover:not(:disabled){color:var(--gold);border-color:rgba(230,200,138,.5);box-shadow:none;transform:translateY(-2px)}
 
 /* ---------- 响应式（公共部分） ---------- */
 /* 手机竖屏才用紧凑样式；横屏保持电脑端布局 */

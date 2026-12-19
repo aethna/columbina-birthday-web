@@ -3,18 +3,18 @@
     <div class="wrap">
       <!-- 未登录 -->
       <div v-if="!me" class="card login-card">
-        <h2>投稿管理后台</h2>
-        <p class="sub">《新月再梦听羽生》哥伦比娅生日会</p>
+        <h2>{{ t('投稿管理后台') }}</h2>
+        <p class="sub">{{ t('《新月再梦听羽生》哥伦比娅生日会') }}</p>
         <form class="login-form" @submit.prevent="doLogin">
           <label class="field">
-            <span class="label">账号</span>
-            <input v-model.trim="loginForm.username" autocomplete="username" placeholder="管理员账号" />
+            <span class="label">{{ t('账号') }}</span>
+            <input v-model.trim="loginForm.username" autocomplete="username" :placeholder="t('管理员账号')" />
           </label>
           <label class="field">
-            <span class="label">口令</span>
-            <input v-model="loginForm.secret" type="password" autocomplete="current-password" placeholder="登录口令" />
+            <span class="label">{{ t('口令') }}</span>
+            <input v-model="loginForm.secret" type="password" autocomplete="current-password" :placeholder="t('登录口令')" />
           </label>
-          <button class="btn" type="submit" :disabled="logging">{{ logging ? '登录中…' : '登录' }}</button>
+          <button class="btn" type="submit" :disabled="logging">{{ t(logging ? '登录中…' : '登录') }}</button>
           <p v-if="sessionNotice" class="err center">{{ sessionNotice }}</p>
           <p v-if="loginError" class="err center">{{ loginError }}</p>
         </form>
@@ -25,43 +25,43 @@
         <header class="head">
           <div>
             <div class="eyebrow">Admin</div>
-            <h2>投稿管理</h2>
+            <h2>{{ t('投稿管理') }}</h2>
           </div>
           <div class="who">
-            <span class="badge" :class="me.role">{{ me.role === 'super' ? '超级管理员' : '管理员' }}</span>
+            <span class="badge" :class="me.role">{{ t(me.role === 'super' ? '超级管理员' : '管理员') }}</span>
             <span class="who-name">{{ me.username }}</span>
-            <button class="mini" type="button" @click="doLogout">退出</button>
+            <button class="mini" type="button" @click="doLogout">{{ t('退出') }}</button>
           </div>
         </header>
 
         <div class="stats">
           <button class="stat" :class="{ on: filter === 'all' }" type="button" @click="setFilter('all')">
-            <b>{{ stats.total }}</b><span>全部投稿</span>
+            <b>{{ stats.total }}</b><span>{{ t('全部投稿') }}</span>
           </button>
           <button class="stat" :class="{ on: filter === 'favorite' }" type="button" @click="setFilter('favorite')">
-            <b>{{ stats.favorites }}</b><span>已收藏</span>
+            <b>{{ stats.favorites }}</b><span>{{ t('已收藏') }}</span>
           </button>
           <button class="stat" :class="{ on: filter === 'file' }" type="button" @click="setFilter('file')">
-            <b>{{ stats.withFiles }}</b><span>含附件</span>
+            <b>{{ stats.withFiles }}</b><span>{{ t('含附件') }}</span>
           </button>
           <button class="stat" :class="{ on: filter === 'recent' }" type="button" @click="setFilter('recent')">
-            <b>{{ stats.last24h }}</b><span>24 小时内</span>
+            <b>{{ stats.last24h }}</b><span>{{ t('24 小时内') }}</span>
           </button>
         </div>
 
         <div class="toolbar">
-          <input v-model.trim="q" class="search" placeholder="搜索单品名称 / 简介 / 联系方式 / 昵称" @keydown.enter="searchNow" />
-          <button class="mini" type="button" @click="searchNow" :disabled="loading">{{ loading ? '加载中…' : '搜索 / 刷新' }}</button>
-          <label class="psize">每页
+          <input v-model.trim="q" class="search" :placeholder="t('搜索单品名称 / 简介 / 联系方式 / 昵称')" @keydown.enter="searchNow" />
+          <button class="mini" type="button" @click="searchNow" :disabled="loading">{{ t(loading ? '加载中…' : '搜索 / 刷新') }}</button>
+          <label class="psize">{{ t('每页') }}
             <select :value="pageSize" @change="changePageSize(Number($event.target.value))">
-              <option v-for="n in [10, 20, 50]" :key="n" :value="n">{{ n }}</option>
+              <option v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }}</option>
             </select>
           </label>
         </div>
 
         <p v-if="listError" class="err">{{ listError }}</p>
 
-        <div v-if="!items.length && !loading" class="empty">还没有符合条件的投稿。</div>
+        <div v-if="!items.length && !loading" class="empty">{{ t('还没有符合条件的投稿。') }}</div>
 
         <div v-if="items.length" class="bulkbar">
           <label class="pick">
@@ -71,10 +71,10 @@
           <span class="dim">已选 {{ selectedCount }} 项</span>
           <span v-if="bulkMsg" class="dim">{{ bulkMsg }}</span>
           <span class="spacer"></span>
-          <button class="mini" type="button" :disabled="!selectedCount || bulkBusy" @click="bulkFavorite(true)">收藏</button>
-          <button class="mini" type="button" :disabled="!selectedCount || bulkBusy" @click="bulkFavorite(false)">取消收藏</button>
-          <button class="mini danger" type="button" :disabled="!selectedCount || bulkBusy" @click="pendingBulkDelete = true">删除</button>
-          <button class="mini ghost" type="button" :disabled="!selectedCount || bulkBusy" @click="clearSelection">清空选择</button>
+          <button class="mini" type="button" :disabled="!selectedCount || bulkBusy" @click="bulkFavorite(true)">{{ t('收藏') }}</button>
+          <button class="mini" type="button" :disabled="!selectedCount || bulkBusy" @click="bulkFavorite(false)">{{ t('取消收藏') }}</button>
+          <button class="mini danger" type="button" :disabled="!selectedCount || bulkBusy" @click="pendingBulkDelete = true">{{ t('删除') }}</button>
+          <button class="mini ghost" type="button" :disabled="!selectedCount || bulkBusy" @click="clearSelection">{{ t('清空选择') }}</button>
         </div>
 
         <ul v-if="items.length" class="subs">
@@ -85,31 +85,31 @@
             </label>
             <div class="sub-main">
               <div class="sub-title">
-                <button class="star" :class="{ on: it.favorite }" type="button" :title="it.favorite ? '取消收藏' : '收藏'" @click="toggleFav(it)">
+                <button class="star" :class="{ on: it.favorite }" type="button" :title="t(it.favorite ? '取消收藏' : '收藏')" @click="toggleFav(it)">
                   {{ it.favorite ? '★' : '☆' }}
                 </button>
                 <span class="t">{{ it.title }}</span>
-                <span class="chip">{{ it.category }}</span>
+                <span class="chip">{{ t(it.category) }}</span>
                 <span v-if="it.files && it.files.length" class="chip blue">附件 {{ it.files.length }}</span>
               </div>
               <div class="sub-meta">
                 <span>{{ contactLabel(it) }}</span>
                 <span>{{ fmtTime(it.createdAt) }}</span>
-                <span>{{ it.creationType === 'team' ? '团队创作' : '个人创作' }}</span>
+                <span>{{ t(it.creationType === 'team' ? '团队创作' : '个人创作') }}</span>
                 <span v-if="it.previewType === 'link'">仅链接</span>
               </div>
             </div>
             <div class="sub-ops">
-              <button class="mini" type="button" @click="openDetail(it)">查看详情</button>
-              <button class="mini danger" type="button" @click="askDelete(it)">删除</button>
+              <button class="mini" type="button" @click="openDetail(it)">{{ t('查看详情') }}</button>
+              <button class="mini danger" type="button" @click="askDelete(it)">{{ t('删除') }}</button>
             </div>
           </li>
         </ul>
 
         <div v-if="total > 0" class="pager">
-          <button class="mini" type="button" :disabled="page <= 1 || loading" @click="goPage(page - 1)">← 上一页</button>
+          <button class="mini" type="button" :disabled="page <= 1 || loading" @click="goPage(page - 1)">{{ t('← 上一页') }}</button>
           <span class="dim">第 {{ page }} / {{ pageCount }} 页 · 共 {{ total }} 条</span>
-          <button class="mini" type="button" :disabled="page >= pageCount || loading" @click="goPage(page + 1)">下一页 →</button>
+          <button class="mini" type="button" :disabled="page >= pageCount || loading" @click="goPage(page + 1)">{{ t('下一页 →') }}</button>
         </div>
 
         <!-- 账号管理（仅超级管理员） -->
@@ -119,8 +119,8 @@
             <input v-model.trim="newUser.username" placeholder="新账号（4–32 位，字母开头）" />
             <input v-model="newUser.secret" type="password" placeholder="口令（至少 8 位，非纯数字）" />
             <select v-model="newUser.role">
-              <option value="admin">管理员</option>
-              <option value="super">超级管理员</option>
+              <option value="admin">{{ t('管理员') }}</option>
+              <option value="super">{{ t('超级管理员') }}</option>
             </select>
             <button class="mini gold" type="submit" :disabled="userBusy">新增</button>
           </form>
@@ -129,12 +129,12 @@
           <ul class="user-list">
             <li v-for="u in users" :key="u.id">
               <span class="uname">{{ u.username }}</span>
-              <span class="badge small" :class="u.role">{{ u.role === 'super' ? '超级管理员' : '管理员' }}</span>
+              <span class="badge small" :class="u.role">{{ t(u.role === 'super' ? '超级管理员' : '管理员') }}</span>
               <span class="dim">建号 {{ fmtTime(u.createdAt) }}</span>
               <span class="dim">上次登录 {{ u.lastLoginAt ? fmtTime(u.lastLoginAt) : '—' }}</span>
               <span v-if="revealed[u.id]" class="pw">
                 口令：<code>{{ revealed[u.id] }}</code>
-                <button class="mini tiny" type="button" @click="copySecret(revealed[u.id], u.id)">{{ copiedId === u.id ? '已复制 ✓' : '复制' }}</button>
+                <button class="mini tiny" type="button" @click="copySecret(revealed[u.id], u.id)">{{ t(copiedId === u.id ? '已复制 ✓' : '复制') }}</button>
               </span>
               <span v-else-if="revealHint[u.id]" class="dim pw-hint">{{ revealHint[u.id] }}</span>
               <span class="spacer"></span>
@@ -142,7 +142,7 @@
                       :disabled="revealingId === u.id || !canReveal(u)"
                       :title="canReveal(u) ? '' : '其他超级管理员的口令不提供查看'"
                       @click="toggleReveal(u)">
-                {{ revealed[u.id] ? '隐藏密码' : (revealingId === u.id ? '读取中…' : '查看密码') }}
+                {{ revealed[u.id] ? '隐藏密码' : (revealingId === u.id ? t('读取中…') : '查看密码') }}
               </button>
               <button class="mini" type="button"
                       :disabled="userBusy || !canReset(u)"
@@ -151,7 +151,7 @@
               <button class="mini danger" type="button"
                       :disabled="u.username === me.username || u.protected"
                       :title="u.protected ? '内置超级管理员，不可删除' : (u.username === me.username ? '不能删除自己' : '')"
-                      @click="askDeleteUser(u)">删除</button>
+                      @click="askDeleteUser(u)">{{ t('删除') }}</button>
             </li>
           </ul>
         </section>
@@ -159,24 +159,23 @@
     </div>
 
     <!-- 详情弹窗 -->
-    <div v-if="detail" class="modal open" role="dialog" aria-modal="true" @click.self="detail = null">
-      <div class="modal-card wide">
-        <button class="modal-close" type="button" aria-label="关闭" @click="detail = null">✕</button>
-        <h3>{{ detail.title }}</h3>
+    <BaseModal :open="!!detail" wide :z-index="130" @close="detail = null">
+      <template v-if="detail">
+        <h3 class="modal-title">{{ detail.title }}</h3>
         <div class="detail-head">
           <button class="star big" :class="{ on: detail.favorite }" type="button" @click="toggleFav(detail)">
             {{ detail.favorite ? '★ 已收藏' : '☆ 收藏' }}
           </button>
-          <span class="chip">{{ detail.category }}</span>
-          <span class="chip">{{ detail.duration }}</span>
-          <span class="chip">{{ detail.creationType === 'team' ? '团队创作' : '个人创作' }}</span>
-          <span v-if="detail.progress" class="chip blue">{{ detail.progress }}</span>
+          <span class="chip">{{ t(detail.category) }}</span>
+          <span class="chip">{{ t(detail.duration) }}</span>
+          <span class="chip">{{ t(detail.creationType === 'team' ? '团队创作' : '个人创作') }}</span>
+          <span v-if="detail.progress" class="chip blue">{{ t(detail.progress) }}</span>
         </div>
 
         <dl class="detail">
-          <div><dt>投稿编号</dt><dd class="mono">{{ detail.id }}</dd></div>
+          <div><dt>{{ t('投稿编号') }}</dt><dd class="mono">{{ detail.id }}</dd></div>
           <div><dt>提交时间</dt><dd>{{ fmtTime(detail.createdAt) }}</dd></div>
-          <div><dt>联系方式</dt><dd>{{ typeLabel(detail.contactType) }}：{{ detail.contactValue }}</dd></div>
+          <div><dt>{{ t('联系方式') }}</dt><dd>{{ typeLabel(detail.contactType) }}：{{ detail.contactValue }}</dd></div>
           <div><dt>参与昵称</dt><dd>{{ detail.nicknames || '—' }}</dd></div>
           <div v-if="detail.teamMembers && detail.teamMembers.length">
             <dt>成员分工</dt>
@@ -207,48 +206,46 @@
         </dl>
 
         <div class="modal-actions">
-          <button class="btn small" type="button" @click="toggleFav(detail)">{{ detail.favorite ? '取消收藏' : '收藏' }}</button>
+          <button class="btn small" type="button" @click="toggleFav(detail)">{{ t(detail.favorite ? '取消收藏' : '收藏') }}</button>
           <button class="btn small danger" type="button" @click="askDelete(detail)">删除这份投稿</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <!-- 硬删除确认 -->
-    <div v-if="pendingDelete" class="modal open" role="dialog" aria-modal="true" @click.self="pendingDelete = null">
-      <div class="modal-card">
-        <h3 class="danger-title">确认删除？</h3>
+    <BaseModal :open="!!pendingDelete" :closable="false" :z-index="135" @close="pendingDelete = null">
+      <template v-if="pendingDelete">
+        <h3 class="modal-title danger-title">确认删除？</h3>
         <p class="del-target">「{{ pendingDelete.title }}」</p>
         <p class="del-warn">
           这是<strong>硬删除</strong>：数据库里的投稿记录、附件记录，以及服务器上已上传的附件文件都会被<strong>真正删除，无法恢复</strong>。
         </p>
         <div class="modal-actions">
           <button class="btn small danger" type="button" :disabled="deleting" @click="doDelete">{{ deleting ? '删除中…' : '确认硬删除' }}</button>
-          <button class="btn small ghost" type="button" @click="pendingDelete = null">取消</button>
+          <button class="btn small ghost" type="button" @click="pendingDelete = null">{{ t('取消') }}</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <!-- 批量删除确认 -->
-    <div v-if="pendingBulkDelete" class="modal open" role="dialog" aria-modal="true" @click.self="pendingBulkDelete = false">
-      <div class="modal-card">
-        <h3>批量删除</h3>
-        <p class="del-target">已选中 {{ selectedCount }} 条投稿</p>
-        <p class="del-warn">这些投稿和它们的附件都会被<strong>彻底删除</strong>，无法恢复。</p>
-        <ul class="del-list">
-          <li v-for="(title, id) in selectedPreview" :key="id">{{ title }}</li>
-          <li v-if="selectedCount > selectedPreview.length">…还有 {{ selectedCount - selectedPreview.length }} 条</li>
-        </ul>
-        <div class="modal-actions">
-          <button class="btn small danger" type="button" :disabled="bulkBusy" @click="confirmBulkDelete">{{ bulkBusy ? '删除中…' : '确认删除' }}</button>
-          <button class="btn small ghost" type="button" @click="pendingBulkDelete = false">取消</button>
-        </div>
+    <BaseModal :open="pendingBulkDelete" :closable="false" :z-index="135" @close="pendingBulkDelete = false">
+      <h3 class="modal-title">批量删除</h3>
+      <p class="del-target">已选中 {{ selectedCount }} 条投稿</p>
+      <p class="del-warn">这些投稿和它们的附件都会被<strong>彻底删除</strong>，无法恢复。</p>
+      <ul class="del-list">
+        <li v-for="(title, id) in selectedPreview" :key="id">{{ title }}</li>
+        <li v-if="selectedCount > selectedPreview.length">…还有 {{ selectedCount - selectedPreview.length }} 条</li>
+      </ul>
+      <div class="modal-actions">
+        <button class="btn small danger" type="button" :disabled="bulkBusy" @click="confirmBulkDelete">{{ bulkBusy ? '删除中…' : '确认删除' }}</button>
+        <button class="btn small ghost" type="button" @click="pendingBulkDelete = false">{{ t('取消') }}</button>
       </div>
-    </div>
+    </BaseModal>
 
     <!-- 重置口令 / 删账号确认 -->
-    <div v-if="pendingUser" class="modal open" role="dialog" aria-modal="true" @click.self="pendingUser = null">
-      <div class="modal-card">
-        <h3>{{ pendingUser.mode === 'reset' ? '重置口令' : '删除账号' }}</h3>
+    <BaseModal :open="!!pendingUser" :closable="false" :z-index="135" @close="pendingUser = null">
+      <template v-if="pendingUser">
+        <h3 class="modal-title">{{ pendingUser.mode === 'reset' ? '重置口令' : '删除账号' }}</h3>
         <p class="del-target">账号：{{ pendingUser.user.username }}</p>
         <template v-if="pendingUser.mode === 'reset'">
           <input v-model="pendingUser.secret" type="password" placeholder="新口令（至少 8 位，非纯数字）" />
@@ -258,16 +255,21 @@
           <button class="btn small" :class="{ danger: pendingUser.mode === 'delete' }" type="button" :disabled="userBusy" @click="confirmUser">
             {{ pendingUser.mode === 'reset' ? '确认重置' : '确认删除' }}
           </button>
-          <button class="btn small ghost" type="button" @click="pendingUser = null">取消</button>
+          <button class="btn small ghost" type="button" @click="pendingUser = null">{{ t('取消') }}</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
   </section>
 </template>
 
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
+import BaseModal from './BaseModal.vue'
 import { adminApi, loadToken, saveToken } from '../api/admin.js'
+import { prettySize, fmtTime, copyToClipboard } from '../utils/format.js'
+import { useI18n } from '../i18n.js'
+
+const { t } = useI18n()
 
 const me = ref(null)
 const tk = ref('')
@@ -299,7 +301,6 @@ const sessionNotice = ref('')
 const detail = ref(null)
 const pendingDelete = ref(null)
 const deleting = ref(false)
-const deletingUserId = ref('')
 
 const users = ref([])
 const newUser = reactive({ username: '', secret: '', role: 'admin' })
@@ -326,24 +327,8 @@ function canReset(u) {
   return u.role === 'admin' || (!!me.value && u.id === me.value.id)
 }
 
-function typeLabel(t) { return TYPE_LABEL[t] || t || '—' }
+function typeLabel(type) { return t(TYPE_LABEL[type] || type || '—') }
 function contactLabel(it) { return `${typeLabel(it.contactType)}：${it.contactValue || '—'}` }
-
-function prettySize(n) {
-  const v = Number(n) || 0
-  if (v < 1024) return `${v} B`
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
-  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`
-  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`
-}
-
-function fmtTime(v) {
-  if (!v) return '—'
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime())) return String(v)
-  const p = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
 
 function fileUrl(id) { return adminApi.fileUrl(id) }
 
@@ -624,32 +609,7 @@ async function toggleReveal(u) {
 }
 
 async function copySecret(text, id) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
-  } catch (e) {
-    /* 剪贴板被拒（无权限 / 非安全上下文）就退回到老办法；口令反正已经显示在屏幕上 */
-    try {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    } catch (e2) { /* 实在不行就算了 */ }
-  }
+  await copyToClipboard(text)
   copiedId.value = id
   setTimeout(() => { if (copiedId.value === id) copiedId.value = '' }, 1600)
 }
@@ -718,7 +678,6 @@ option{background:#0a0f1e;color:var(--ink)}
 .stat{display:flex;flex-direction:column;gap:2px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:rgba(10,15,30,.5);cursor:pointer;color:var(--ink);text-align:left;transition:border-color .3s,background .3s}
 .stat:hover{border-color:rgba(230,200,138,.4)}
 .stat.on{border-color:rgba(230,200,138,.65);background:rgba(230,200,138,.08)}
-.stat.plain{cursor:default}
 .stat b{font-family:var(--serif);font-size:24px;font-weight:400}
 .stat span{font-size:12px;color:var(--ink-dim);letter-spacing:.08em}
 .toolbar{display:flex;gap:12px;margin-bottom:16px}
@@ -760,8 +719,7 @@ option{background:#0a0f1e;color:var(--ink)}
 .pager{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:18px;font-size:12.5px}
 .psize{display:inline-flex;align-items:center;gap:6px;color:var(--ink-faint);font-size:12.5px}
 .psize select{background:rgba(10,15,30,.6);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:12.5px}
-.del-list{margin:10px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink-faint);max-height:150px;overflow:auto}
-.more{text-align:center;margin-top:18px}
+.del-list{margin:10px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink-faint);max-height:150px;overflow:auto;text-align:left}
 .hint{font-size:12.5px;color:var(--ink-faint);margin:8px 0 12px}
 .hint.err,.err{color:#eb9c9c}
 .err.center{text-align:center;font-size:12.5px}
@@ -773,19 +731,8 @@ option{background:#0a0f1e;color:var(--ink)}
 .uname{font-size:14px}
 .dim{font-size:12px;color:var(--ink-faint)}
 .spacer{flex:1}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:15px 42px;border-radius:99px;font-family:var(--serif);font-size:16px;letter-spacing:.2em;color:var(--bg);background:linear-gradient(135deg,var(--gold),#f0d9a8);border:none;cursor:pointer;box-shadow:0 8px 34px rgba(230,200,138,.28);transition:transform .35s,box-shadow .35s,opacity .3s}
-.btn:hover:not(:disabled){transform:translateY(-2px)}
-.btn:disabled{opacity:.45;cursor:not-allowed}
-.btn.small{padding:11px 26px;font-size:14px;letter-spacing:.12em}
-.btn.danger{background:linear-gradient(135deg,#c96a6a,#e08b8b);color:#1a0d0d;box-shadow:0 8px 30px rgba(201,106,106,.25)}
-.btn.ghost{background:none;border:1px solid rgba(157,184,232,.3);color:var(--ink-dim);box-shadow:none}
-.modal{position:fixed;inset:0;z-index:130;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(4,6,13,.72);backdrop-filter:blur(10px);overflow:auto}
-.modal-card{position:relative;width:100%;max-width:520px;border:1px solid rgba(230,200,138,.28);border-radius:18px;padding:38px 32px 28px;background:radial-gradient(ellipse at 50% -10%,rgba(157,184,232,.16),transparent 55%),linear-gradient(170deg,rgba(24,33,62,.95),rgba(8,12,26,.98));box-shadow:0 24px 80px rgba(0,0,0,.55);max-height:88vh;overflow:auto}
-.modal-card.wide{max-width:760px}
-.modal-card h3{font-size:22px;letter-spacing:.1em;margin-bottom:14px;text-align:center}
+.modal-title{font-size:22px;letter-spacing:.1em;margin-bottom:14px;text-align:center}
 .danger-title{color:#e9a2a2}
-.modal-close{position:absolute;top:14px;right:16px;background:none;border:none;color:var(--ink-faint);font-size:20px;cursor:pointer}
-.modal-close:hover{color:var(--gold)}
 .modal-actions{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:24px}
 .detail-head{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:20px}
 .detail{display:flex;flex-direction:column;gap:10px}
@@ -793,24 +740,20 @@ option{background:#0a0f1e;color:var(--ink)}
 .detail dt{flex:0 0 84px;color:var(--ink-faint);font-size:13px}
 .detail dd{flex:1;font-size:13.5px;min-width:0;word-break:break-word}
 .detail dd.pre{white-space:pre-wrap}
-.mono{font-family:ui-monospace,Consolas,monospace;color:var(--moon)}
 .member{display:inline-block;margin:0 10px 4px 0;padding:2px 10px;border-radius:99px;background:rgba(157,184,232,.1);font-size:12.5px}
 .link{color:#7fb2ff;word-break:break-all}
 .file{display:block;color:#7fb2ff;font-size:13px;margin-bottom:4px}
 .del-target{text-align:center;font-size:15px;margin-bottom:10px}
-.del-warn{font-size:13px;color:var(--ink-dim);line-height:1.9}
-.del-warn strong{color:#e9a2a2}
-.modal-card input{margin-bottom:6px}
+.del-warn{font-size:13.5px;color:var(--ink-dim);line-height:1.85;text-align:left;border:1px solid rgba(233,162,162,.35);border-left:3px solid #e9a2a2;border-radius:10px;padding:12px 14px;background:rgba(233,162,162,.08)}
+.del-warn strong{color:#ffd6d6}
 @media(max-width:860px) and (orientation:portrait){
   .admin{padding:96px 0 72px}
   .card{padding:26px 20px}
-  .stats{grid-template-columns:1fr 1fr}
-  .subs li{flex-direction:column;align-items:flex-start;gap:12px}
-  .sub-main{flex:0 0 auto;width:100%}
-  .sub-ops{width:100%}
-  .sub-ops .mini{flex:1}
+  .stats{grid-template-columns:repeat(2,1fr)}
+  .toolbar{flex-wrap:wrap}
+  .toolbar .search{flex:1 1 100%}
+  .subs li{flex-wrap:wrap}
+  .sub-ops{width:100%;justify-content:flex-end}
   .user-form{grid-template-columns:1fr}
-  .btn{width:100%}
-  .toolbar{flex-direction:column}
 }
 </style>

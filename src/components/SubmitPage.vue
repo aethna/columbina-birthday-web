@@ -2,38 +2,38 @@
   <section class="signup">
     <div class="wrap">
       <div class="topbar">
-        <button type="button" class="back" @click="$emit('back')">← 返回首页</button>
-        <button type="button" class="edit-entry" @click="openEditModal">我要修改</button>
+        <button type="button" class="back" @click="$emit('back')">{{ t('← 返回首页') }}</button>
+        <button type="button" class="edit-entry" @click="openEditModal">{{ t('我要修改') }}</button>
       </div>
 
       <header class="head">
         <div class="eyebrow" style="justify-content:center">Join</div>
-        <h2>我要参与</h2>
-        <p class="lead">把你的作品交给这场月夜——《新月再梦听羽生》哥伦比娅生日会征集中。</p>
+        <h2>{{ t('我要参与') }}</h2>
+        <p class="lead">{{ t('把你的作品交给这场月夜——《新月再梦听羽生》哥伦比娅生日会征集中。') }}</p>
       </header>
 
       <!-- 提交成功 -->
       <div v-if="receipt" class="card done-card">
         <div class="done-mark">❋</div>
-        <h3>{{ receipt.updated ? '投稿已更新' : '投稿已收到' }}</h3>
-        <p class="done-sub">{{ receipt.updated ? '修改已覆盖到原投稿，编号保持不变 ❤️' : '感谢你为这场生日会添的一束月光 ❤️' }}</p>
+        <h3>{{ t(receipt.updated ? '投稿已更新' : '投稿已收到') }}</h3>
+        <p class="done-sub">{{ t(receipt.updated ? '修改已覆盖到原投稿，编号保持不变 ❤️' : '感谢你为这场生日会添的一束月光 ❤️') }}</p>
         <dl class="receipt">
-          <div><dt>投稿编号</dt><dd class="mono">{{ receipt.id }}</dd></div>
-          <div><dt>单品名称</dt><dd>{{ receipt.title }}</dd></div>
-          <div v-if="receipt.category"><dt>单品类别</dt><dd>{{ receipt.category }}</dd></div>
+          <div><dt>{{ t('投稿编号') }}</dt><dd class="mono">{{ receipt.id }}</dd></div>
+          <div><dt>{{ t('单品名称') }}</dt><dd>{{ receipt.title }}</dd></div>
+          <div v-if="receipt.category"><dt>{{ t('单品类别') }}</dt><dd>{{ t(receipt.category) }}</dd></div>
           <div v-if="receipt.files && receipt.files.length">
-            <dt>上传附件</dt>
+            <dt>{{ t('上传附件') }}</dt>
             <dd>{{ receipt.files.map((f) => f.name).join('、') }}</dd>
           </div>
         </dl>
         <div class="tips">
-          <p class="tip strong"><i class="mark">！</i>请务必保存编号，方便后续与负责人核对或需要修改内容时使用；请不要泄露编号给其他人，防止内容被篡改。</p>
-          <p class="tip strong"><i class="mark">！</i>如果不小心没有保存编号，请及时联系项目组，并提供投稿时填写的联系方式、作品名称等信息，我们会帮你找回。</p>
+          <p class="tip strong"><i class="mark">！</i>{{ t('请务必保存编号，方便后续与负责人核对或需要修改内容时使用；请不要泄露编号给其他人，防止内容被篡改。') }}</p>
+          <p class="tip strong"><i class="mark">！</i>{{ t('如果不小心没有保存编号，请及时联系项目组，并提供投稿时填写的联系方式、作品名称等信息，我们会帮你找回。') }}</p>
         </div>
-        <p class="tip">需要改内容？点右上角「我要修改」，输入编号就能直接改，不用重新填一遍。</p>
+        <p class="tip">{{ t('需要改内容？点右上角「我要修改」，输入编号就能直接改，不用重新填一遍。') }}</p>
         <div class="done-actions">
-          <button type="button" class="btn" @click="resetAll">再投一份</button>
-          <button type="button" class="btn ghost" @click="$emit('back')">返回首页</button>
+          <button type="button" class="btn" @click="resetAll">{{ t('再投一份') }}</button>
+          <button type="button" class="btn ghost" @click="$emit('back')">{{ t('返回首页') }}</button>
         </div>
       </div>
 
@@ -41,144 +41,144 @@
       <form v-else class="card" novalidate @submit.prevent="onSubmit">
         <fieldset :disabled="submitting">
           <div v-if="editId" class="edit-banner">
-            <span>正在修改投稿 <b class="mono">{{ editId }}</b>，保存后会覆盖原内容，编号不变。</span>
-            <button type="button" class="banner-exit" @click="exitEdit">退出修改</button>
+            <span>{{ t('正在修改投稿') }} <b class="mono">{{ editId }}</b>{{ t('，保存后会覆盖原内容，编号不变。') }}</span>
+            <button type="button" class="banner-exit" @click="exitEdit">{{ t('退出修改') }}</button>
           </div>
           <!-- 主要负责人联系方式 -->
           <div class="grid-2">
             <label class="field">
-              <span class="label">节目主要负责人联系方式 <i>*</i></span>
+              <span class="label">{{ t('节目主要负责人联系方式') }} <i>*</i></span>
               <select v-model="form.contactType">
                 <option value="qq">QQ</option>
-                <option value="wechat">微信</option>
-                <option value="email">邮箱</option>
+                <option value="wechat">{{ t('微信') }}</option>
+                <option value="email">{{ t('邮箱') }}</option>
               </select>
-              <span v-if="errors.contactType" class="err">{{ errors.contactType }}</span>
+              <span v-if="errors.contactType" class="err">{{ t(errors.contactType) }}</span>
             </label>
             <label class="field">
-              <span class="label">联系方式 <i>*</i></span>
+              <span class="label">{{ t('联系方式') }} <i>*</i></span>
               <input
                 v-model.trim="form.contactValue"
                 :placeholder="contactPlaceholder"
                 :inputmode="form.contactType === 'email' ? 'email' : 'text'"
                 maxlength="200"
               />
-              <span v-if="errors.contactValue" class="err">{{ errors.contactValue }}</span>
+              <span v-if="errors.contactValue" class="err">{{ t(errors.contactValue) }}</span>
             </label>
           </div>
 
           <label class="field">
-            <span class="label">参与人员昵称（选填）</span>
-            <input v-model.trim="form.nicknames" placeholder="填写所有参与人员的昵称，用顿号或逗号分隔" maxlength="500" />
-            <span class="hint">我们将根据填入的昵称展示参与制作人员的名单</span>
+            <span class="label">{{ t('参与人员昵称（选填）') }}</span>
+            <input v-model.trim="form.nicknames" :placeholder="t('填写所有参与人员的昵称，用顿号或逗号分隔')" maxlength="500" />
+            <span class="hint">{{ t('我们将根据填入的昵称展示参与制作人员的名单') }}</span>
           </label>
 
           <!-- 投稿形式 -->
           <div class="grid-2">
             <label class="field">
-              <span class="label">投稿形式 <i>*</i></span>
+              <span class="label">{{ t('投稿形式') }} <i>*</i></span>
               <select v-model="form.creationType">
-                <option value="personal">个人创作</option>
-                <option value="team">团队创作</option>
+                <option value="personal">{{ t('个人创作') }}</option>
+                <option value="team">{{ t('团队创作') }}</option>
               </select>
             </label>
           </div>
 
           <!-- 参与成员分工（团队创作时显示） -->
           <div v-if="form.creationType === 'team'" class="field group">
-            <span class="label">参与成员分工 <i>*</i></span>
-            <p class="hint">每位成员的分工与昵称都要填写，至少保留 2 位。</p>
+            <span class="label">{{ t('参与成员分工') }} <i>*</i></span>
+            <p class="hint">{{ t('每位成员的分工与昵称都要填写，至少保留 2 位。') }}</p>
             <div v-for="(m, i) in form.teamMembers" :key="i" class="row-line">
-              <input v-model.trim="m.role" class="w-role" placeholder="分工（如：作画 / 剪辑）" maxlength="60" />
-              <input v-model.trim="m.nickname" class="w-nick" placeholder="昵称" maxlength="60" />
-              <button type="button" class="pm minus" title="减少一位" :disabled="form.teamMembers.length <= 2" @click="removeMember(i)">−</button>
-              <button type="button" class="pm plus" title="增加一位" @click="form.teamMembers.push({ role: '', nickname: '' })">＋</button>
+              <input v-model.trim="m.role" class="w-role" :placeholder="t('分工（如：作画 / 剪辑）')" maxlength="60" />
+              <input v-model.trim="m.nickname" class="w-nick" :placeholder="t('昵称')" maxlength="60" />
+              <button type="button" class="pm minus" :title="t('减少一位')" :disabled="form.teamMembers.length <= 2" @click="removeMember(i)">−</button>
+              <button type="button" class="pm plus" :title="t('增加一位')" @click="form.teamMembers.push({ role: '', nickname: '' })">＋</button>
             </div>
-            <span v-if="errors.teamMembers" class="err">{{ errors.teamMembers }}</span>
+            <span v-if="errors.teamMembers" class="err">{{ t(errors.teamMembers) }}</span>
           </div>
 
           <hr class="sep" />
 
           <!-- 单品信息 -->
           <label class="field">
-            <span class="label">单品名称 <i>*</i></span>
-            <input v-model.trim="form.title" placeholder="填写作品名称" maxlength="200" />
-            <span v-if="errors.title" class="err">{{ errors.title }}</span>
+            <span class="label">{{ t('单品名称') }} <i>*</i></span>
+            <input v-model.trim="form.title" :placeholder="t('填写作品名称')" maxlength="200" />
+            <span v-if="errors.title" class="err">{{ t(errors.title) }}</span>
           </label>
 
           <div class="grid-2">
             <label class="field">
-              <span class="label">单品类别 <i>*</i></span>
+              <span class="label">{{ t('单品类别') }} <i>*</i></span>
               <select v-model="form.category">
-                <option value="" disabled>请选择</option>
-                <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
+                <option value="" disabled>{{ t('请选择') }}</option>
+                <option v-for="c in CATEGORIES" :key="c" :value="c">{{ t(c) }}</option>
               </select>
-              <span v-if="errors.category" class="err">{{ errors.category }}</span>
+              <span v-if="errors.category" class="err">{{ t(errors.category) }}</span>
             </label>
             <label class="field">
-              <span class="label">作品预计时间 <i>*</i></span>
+              <span class="label">{{ t('作品预计时间') }} <i>*</i></span>
               <select v-model="form.duration">
-                <option value="" disabled>请选择</option>
-                <option v-for="d in DURATIONS" :key="d" :value="d">{{ d }}</option>
+                <option value="" disabled>{{ t('请选择') }}</option>
+                <option v-for="d in DURATIONS" :key="d" :value="d">{{ t(d) }}</option>
               </select>
-              <span v-if="errors.duration" class="err">{{ errors.duration }}</span>
+              <span v-if="errors.duration" class="err">{{ t(errors.duration) }}</span>
             </label>
           </div>
 
           <label class="field">
-            <span class="label">作品大致简介 <i>*</i></span>
-            <textarea v-model.trim="form.intro" rows="4" placeholder="简单介绍作品内容" maxlength="5000"></textarea>
-            <span v-if="errors.intro" class="err">{{ errors.intro }}</span>
+            <span class="label">{{ t('作品大致简介') }} <i>*</i></span>
+            <textarea v-model.trim="form.intro" rows="4" :placeholder="t('简单介绍作品内容')" maxlength="5000"></textarea>
+            <span v-if="errors.intro" class="err">{{ t(errors.intro) }}</span>
           </label>
 
           <div class="grid-2">
             <label class="field">
-              <span class="label">作品是否涉及哥伦比娅以外的其他角色 <i>*</i></span>
+              <span class="label">{{ t('作品是否涉及哥伦比娅以外的其他角色') }} <i>*</i></span>
               <select v-model="form.hasOtherCharacters">
-                <option value="否">否</option>
-                <option value="是">是</option>
+                <option value="否">{{ t('否') }}</option>
+                <option value="是">{{ t('是') }}</option>
               </select>
             </label>
             <label class="field">
-              <span class="label">当前作品进展（选填）</span>
+              <span class="label">{{ t('当前作品进展（选填）') }}</span>
               <select v-model="form.progress">
-                <option value="">暂不填写</option>
-                <option v-for="p in PROGRESS_LIST" :key="p" :value="p">{{ p }}</option>
+                <option value="">{{ t('暂不填写') }}</option>
+                <option v-for="p in PROGRESS_LIST" :key="p" :value="p">{{ t(p) }}</option>
               </select>
             </label>
           </div>
 
           <!-- 其他角色（选“是”后显示） -->
           <div v-if="form.hasOtherCharacters === '是'" class="field group">
-            <span class="label">除哥伦比娅外涉及角色 <i>*</i></span>
-            <p class="hint">一行一个角色名，至少保留一个。</p>
+            <span class="label">{{ t('除哥伦比娅外涉及角色') }} <i>*</i></span>
+            <p class="hint">{{ t('一行一个角色名，至少保留一个。') }}</p>
             <div v-for="(c, i) in form.otherCharacters" :key="i" class="row-line">
-              <input v-model.trim="form.otherCharacters[i]" class="w-full" placeholder="角色名" maxlength="100" />
-              <button type="button" class="pm minus" title="减少一行" :disabled="form.otherCharacters.length <= 1" @click="removeChar(i)">−</button>
-              <button type="button" class="pm plus" title="增加一行" @click="form.otherCharacters.push('')">＋</button>
+              <input v-model.trim="form.otherCharacters[i]" class="w-full" :placeholder="t('角色名')" maxlength="100" />
+              <button type="button" class="pm minus" :title="t('减少一行')" :disabled="form.otherCharacters.length <= 1" @click="removeChar(i)">−</button>
+              <button type="button" class="pm plus" :title="t('增加一行')" @click="form.otherCharacters.push('')">＋</button>
             </div>
-            <span v-if="errors.otherCharacters" class="err">{{ errors.otherCharacters }}</span>
+            <span v-if="errors.otherCharacters" class="err">{{ t(errors.otherCharacters) }}</span>
           </div>
 
           <hr class="sep" />
 
           <!-- 作品预览 -->
           <div class="field group">
-            <span class="label">作品预览（选填）</span>
+            <span class="label">{{ t('作品预览（选填）') }}</span>
             <div class="preview-modes">
-              <label class="mode"><input type="radio" value="link" v-model="form.previewType" /> 提供链接</label>
-              <label class="mode"><input type="radio" value="file" v-model="form.previewType" /> 上传文件</label>
-              <label class="mode"><input type="radio" value="" v-model="form.previewType" /> 暂不提供</label>
+              <label class="mode"><input type="radio" value="link" v-model="form.previewType" /> {{ t('提供链接') }}</label>
+              <label class="mode"><input type="radio" value="file" v-model="form.previewType" /> {{ t('上传文件') }}</label>
+              <label class="mode"><input type="radio" value="" v-model="form.previewType" /> {{ t('暂不提供') }}</label>
             </div>
 
             <div v-if="form.previewType === 'link'" class="sub-block">
-              <input v-model.trim="form.previewLink" placeholder="粘贴作品链接（http:// 或 https:// 开头）" maxlength="1000" />
-              <span v-if="errors.previewLink" class="err">{{ errors.previewLink }}</span>
+              <input v-model.trim="form.previewLink" :placeholder="t('粘贴作品链接（http:// 或 https:// 开头）')" maxlength="1000" />
+              <span v-if="errors.previewLink" class="err">{{ t(errors.previewLink) }}</span>
             </div>
 
             <div v-else-if="form.previewType === 'file'" class="sub-block">
               <FileUploader :key="editId || 'new'" :initial="initialFiles" @change="onFilesChange" />
-              <span v-if="errors.fileIds" class="err">{{ errors.fileIds }}</span>
+              <span v-if="errors.fileIds" class="err">{{ t(errors.fileIds) }}</span>
             </div>
           </div>
 
@@ -186,64 +186,62 @@
 
           <!-- 投稿须知 gate -->
           <div class="notice-gate">
-            <button type="button" class="notice-link" @click="noticeOpen = true">投稿须知</button>
-            <span v-if="agreed" class="agreed">已阅读并同意 ✓</span>
-            <span v-else class="need">（必须点开阅读并同意后才能提交）</span>
+            <button type="button" class="notice-link" @click="noticeOpen = true">{{ t('投稿须知') }}</button>
+            <span v-if="agreed" class="agreed">{{ t('已阅读并同意 ✓') }}</span>
+            <span v-else class="need">{{ t('（必须点开阅读并同意后才能提交）') }}</span>
           </div>
 
           <button type="submit" class="btn submit" :disabled="!agreed || submitting">
-            {{ submitting ? (editId ? '保存中…' : '提交中…') : (editId ? '保存修改' : '提交投稿') }}
+            {{ t(submitting ? (editId ? '保存中…' : '提交中…') : (editId ? '保存修改' : '提交投稿')) }}
           </button>
-          <p v-if="errors.form" class="err center">{{ errors.form }}</p>
-          <p v-if="!agreed" class="hint center">请先点开上方蓝色「投稿须知」并点击「我已知晓并同意」。</p>
+          <p v-if="errors.form" class="err center">{{ t(errors.form) }}</p>
+          <p v-if="!agreed" class="hint center">{{ t('请先点开上方蓝色「投稿须知」并点击「我已知晓并同意」。') }}</p>
         </fieldset>
       </form>
     </div>
 
     <!-- 投稿须知弹窗 -->
-    <div class="modal" :class="{ open: noticeOpen }" role="dialog" aria-modal="true" @click.self="noticeOpen = false">
-      <div class="modal-card">
-        <button type="button" class="modal-close" aria-label="关闭" @click="noticeOpen = false">✕</button>
-        <h3>投稿须知</h3>
-        <p class="notice-text">{{ NOTICE_TEXT }}</p>
-        <div class="modal-actions">
-          <button type="button" class="btn" @click="acceptNotice">我已知晓并同意</button>
-          <button type="button" class="btn ghost" @click="noticeOpen = false">暂不同意</button>
-        </div>
+    <BaseModal :open="noticeOpen" labelled-by="noticeModalTitle" @close="noticeOpen = false">
+      <h3 id="noticeModalTitle" class="modal-title">{{ t('投稿须知') }}</h3>
+      <p class="notice-text">{{ t(NOTICE_TEXT) }}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="acceptNotice">{{ t('我已知晓并同意') }}</button>
+        <button type="button" class="btn ghost" @click="noticeOpen = false">{{ t('暂不同意') }}</button>
       </div>
-    </div>
+    </BaseModal>
+
     <!-- 修改投稿弹窗 -->
-    <div class="modal" :class="{ open: editOpen }" role="dialog" aria-modal="true" @click.self="closeEditModal">
-      <div class="modal-card">
-        <button type="button" class="modal-close" aria-label="关闭" @click="closeEditModal">✕</button>
-        <h3>修改投稿</h3>
-        <p class="edit-lead">请输入投稿编号</p>
-        <input
-          v-model.trim="editCode"
-          class="code-input mono"
-          placeholder="粘贴 32 位投稿编号"
-          maxlength="32"
-          autocomplete="off"
-          spellcheck="false"
-          @keyup.enter.prevent="loadForEdit"
-        />
-        <p v-if="editError" class="err">{{ editError }}</p>
-        <div class="modal-actions">
-          <button type="button" class="btn" :disabled="loadingEdit" @click="loadForEdit">{{ loadingEdit ? '读取中…' : '读取投稿' }}</button>
-          <button type="button" class="btn ghost" :disabled="loadingEdit" @click="closeEditModal">取消</button>
-        </div>
-        <p class="edit-warn">编号是修改这份投稿的唯一凭据，请不要泄露给其他人，以免内容被篡改。若没有保存编号，请及时联系项目组并提供联系方式与作品名称，我们会帮你找回。</p>
+    <BaseModal :open="editOpen" labelled-by="editModalTitle" @close="closeEditModal">
+      <h3 id="editModalTitle" class="modal-title">{{ t('修改投稿') }}</h3>
+      <p class="edit-lead">{{ t('请输入投稿编号') }}</p>
+      <input
+        v-model.trim="editCode"
+        class="code-input mono"
+        :placeholder="t('粘贴 32 位投稿编号')"
+        maxlength="32"
+        autocomplete="off"
+        spellcheck="false"
+        @keyup.enter.prevent="loadForEdit"
+      />
+      <p v-if="editError" class="err edit-err">{{ t(editError) }}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" :disabled="loadingEdit" @click="loadForEdit">{{ t(loadingEdit ? '读取中…' : '读取投稿') }}</button>
+        <button type="button" class="btn ghost" :disabled="loadingEdit" @click="closeEditModal">{{ t('取消') }}</button>
       </div>
-    </div>
+      <p class="edit-warn">{{ t('编号是修改这份投稿的唯一凭据，请不要泄露给其他人，以免内容被篡改。若没有保存编号，请及时联系项目组并提供联系方式与作品名称，我们会帮你找回。') }}</p>
+    </BaseModal>
   </section>
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { reactive, ref, computed, watch } from 'vue'
+import BaseModal from './BaseModal.vue'
 import FileUploader from './FileUploader.vue'
 import { submitForm, lookupSubmission, updateSubmission } from '../api/client.js'
+import { useI18n } from '../i18n.js'
 
 defineEmits(['back'])
+const { t } = useI18n()
 
 const CATEGORIES = ['动画', '手书', '混剪', 'Cosplay', 'MMD', '音乐', '插画', '漫画', '故事', '原摄', '原壶', '原琴', '其他']
 const DURATIONS = ['小于 1 分钟', '1～3 分钟', '3～6 分钟', '6 分钟以上']
@@ -284,16 +282,12 @@ const editError = ref('')
 const loadingEdit = ref(false)
 
 const contactPlaceholder = computed(() => {
-  if (form.contactType === 'qq') return '填写负责人 QQ 号'
-  if (form.contactType === 'wechat') return '填写负责人微信号'
-  return '填写负责人邮箱'
+  if (form.contactType === 'qq') return t('填写负责人 QQ 号')
+  if (form.contactType === 'wechat') return t('填写负责人微信号')
+  return t('填写负责人邮箱')
 })
 
 watch(() => form.contactType, () => { delete errors.contactValue })
-
-onMounted(() => { document.body.style.overflow = noticeOpen.value ? 'hidden' : '' })
-watch(noticeOpen, (v) => { document.body.style.overflow = v ? 'hidden' : '' })
-watch(editOpen, (v) => { document.body.style.overflow = v ? 'hidden' : '' })
 
 function clearErrors() { Object.keys(errors).forEach((k) => delete errors[k]) }
 
@@ -339,7 +333,7 @@ async function loadForEdit() {
     editOpen.value = false
     editCode.value = ''
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  } catch (e) {
+  } catch {
     editError.value = '网络异常，读取失败，请稍后再试'
   } finally {
     loadingEdit.value = false
@@ -457,7 +451,7 @@ async function onSubmit() {
     }
     receipt.value = r
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  } catch (e) {
+  } catch {
     errors.form = '网络异常，提交失败，请稍后再试'
   } finally {
     submitting.value = false
@@ -553,16 +547,6 @@ option{background:#0a0f1e;color:var(--ink)}
 .notice-link:hover{color:#a8ccff}
 .need{font-size:12px;color:var(--ink-faint)}
 .agreed{font-size:12px;color:#8fd6a8}
-.btn{
-  display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:15px 42px;border-radius:99px;
-  font-family:var(--serif);font-size:16px;letter-spacing:.2em;color:var(--bg);
-  background:linear-gradient(135deg,var(--gold),#f0d9a8);border:none;cursor:pointer;
-  box-shadow:0 8px 34px rgba(230,200,138,.28);transition:transform .35s,box-shadow .35s,opacity .3s;
-}
-.btn:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 14px 44px rgba(230,200,138,.4)}
-.btn:disabled{opacity:.42;cursor:not-allowed;box-shadow:none;transform:none}
-.btn.ghost{background:none;border:1px solid rgba(157,184,232,.3);color:var(--ink-dim);box-shadow:none}
-.btn.ghost:hover{color:var(--gold);border-color:rgba(230,200,138,.5)}
 .submit{align-self:center;min-width:240px}
 /* 成功态 */
 .done-card{align-items:center;text-align:center;gap:16px}
@@ -576,7 +560,6 @@ option{background:#0a0f1e;color:var(--ink)}
 .receipt > div{display:flex;gap:14px;border-bottom:1px dashed rgba(157,184,232,.16);padding-bottom:8px;text-align:left}
 .receipt dt{flex:0 0 84px;color:var(--ink-faint);font-size:13px}
 .receipt dd{flex:1;font-size:13.5px;word-break:break-all}
-.mono{font-family:ui-monospace,Consolas,monospace;color:var(--moon)}
 .tip{font-size:12.5px;color:var(--ink-dim);max-width:520px;line-height:1.8}
 /* 关键提醒：白字加粗 + 金色警示框，务必一眼看见 */
 .tips{
@@ -590,21 +573,8 @@ option{background:#0a0f1e;color:var(--ink)}
 }
 .tip .mark{color:var(--gold);font-style:normal;font-weight:700;margin-right:7px}
 .done-actions{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
-/* 弹窗 */
-.modal{
-  position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:24px;
-  background:rgba(4,6,13,.7);backdrop-filter:blur(10px);
-  opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;
-}
-.modal.open{opacity:1;visibility:visible}
-.modal-card{
-  position:relative;width:100%;max-width:520px;border:1px solid rgba(230,200,138,.28);border-radius:18px;
-  padding:40px 34px 30px;text-align:center;
-  background:radial-gradient(ellipse at 50% -10%,rgba(157,184,232,.16),transparent 55%),
-             linear-gradient(170deg,rgba(24,33,62,.94),rgba(8,12,26,.97));
-  box-shadow:0 24px 80px rgba(0,0,0,.55);
-}
-.modal-card h3{font-size:22px;letter-spacing:.12em;margin-bottom:18px}
+/* 弹窗内排版 */
+.modal-title{font-size:22px;letter-spacing:.12em;margin-bottom:18px}
 .notice-text{font-size:14.5px;color:var(--ink);line-height:2;text-align:left;letter-spacing:.02em}
 .edit-lead{font-size:14px;color:var(--ink-dim);line-height:1.9;text-align:left;letter-spacing:.02em;margin-bottom:18px}
 .code-input{
@@ -613,13 +583,12 @@ option{background:#0a0f1e;color:var(--ink)}
   transition:border-color .3s,box-shadow .3s;
 }
 .code-input:focus{border-color:rgba(230,200,138,.55);box-shadow:0 0 0 3px rgba(230,200,138,.1)}
+.edit-err{margin-top:10px;text-align:left}
 .edit-warn{
   font-size:12.5px;color:#ffffff;font-weight:600;letter-spacing:.02em;margin-top:18px;line-height:1.85;
   text-align:left;border:1px solid rgba(230,200,138,.38);border-left:3px solid var(--gold);border-radius:10px;
   padding:12px 14px;background:rgba(230,200,138,.1);
 }
-.modal-close{position:absolute;top:14px;right:16px;background:none;border:none;color:var(--ink-faint);font-size:20px;cursor:pointer}
-.modal-close:hover{color:var(--gold)}
 .modal-actions{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:26px}
 @media(max-width:860px) and (orientation:portrait){
   .signup{padding:96px 0 72px}
@@ -627,7 +596,7 @@ option{background:#0a0f1e;color:var(--ink)}
   .grid-2{grid-template-columns:1fr}
   .row-line{flex-wrap:wrap}
   .row-line .w-role,.row-line .w-nick,.row-line .w-full{flex:1 1 100%}
-  .btn{width:100%}
+  .card .btn{width:100%}
   .submit{min-width:0}
   .topbar{margin-bottom:20px}
   .edit-entry{padding:8px 14px;letter-spacing:.06em}
