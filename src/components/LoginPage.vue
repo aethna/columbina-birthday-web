@@ -4,7 +4,7 @@
       <div class="eyebrow" style="justify-content:center">Sign in</div>
       <h2>{{ t('登录后即可参加') }}</h2>
       <p class="tip">
-        {{ t('小游戏、会场与「我要参与」需要先登录 QQ；只想四处看看的话，不登录也完全没问题。') }}
+        {{ t('「梦境游廊」小游戏（含积分排行榜）与互动会场需要先登录 QQ；「我要参与」投稿与浏览主页无需登录。') }}
       </p>
 
       <a class="btn qq-btn" :href="loginHref(returnTo)">
@@ -58,7 +58,7 @@ const errorMessage = computed(() => {
   backdrop-filter:blur(6px);
 }
 .login-card h2{margin:10px 0 14px}
-.tip{color:var(--ink-dim);font-size:14.5px;line-height:1.9;max-width:340px;margin:0 auto 34px}
+.tip{color:var(--ink-dim);font-size:14.5px;line-height:1.9;max-width:360px;margin:0 auto 34px}
 .qq-btn{gap:12px;padding:16px 46px;letter-spacing:.14em}
 .qq-mark{font-size:19px;line-height:1}
 .err{

@@ -2,20 +2,48 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>新月再梦听羽生 · 哥伦比娅生日企划</title>
+<meta name="description" content="愿此月夜，献予哥伦比娅——《新月再梦听羽生》原神哥伦比娅 2027 生日企划宣传站，集结手书、音乐、MMD、梦境游廊小游戏与月下互动会场。">
+<meta name="theme-color" content="#05070f">
+<!-- Open Graph / 社交平台链接分享预览卡片 -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="新月再梦听羽生 · 哥伦比娅生日企划">
+<meta property="og:title" content="新月再梦听羽生 · 哥伦比娅生日企划">
+<meta property="og:description" content="愿此月夜，献予哥伦比娅——2027.01.14 三月交辉之时，邀你共赴这场月光下的生日盛会。">
+<meta property="og:url" content="https://columbina520.com/">
+<meta property="og:image" content="https://columbina520.com/og-cover.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="新月再梦听羽生 · 哥伦比娅生日企划">
+<meta name="twitter:description" content="愿此月夜，献予哥伦比娅——2027.01.14 三月交辉之时，邀你共赴这场月光下的生日盛会。">
+<meta name="twitter:image" content="https://columbina520.com/og-cover.jpg">
 <!-- 站点图标：统一用生日会徽记（源图 columbina-game/p/event/brand-icon.png，由 scripts/make-favicon.py 生成） -->
 <link rel="icon" href="./favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="./favicon.png">
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
-<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500&display=swap" rel="stylesheet">
 </head>
 <body>
 <div id="app"></div>
 <script type="module" src="/src/main.js"></script>
-<!-- 网页版桌宠：文件在 public/webpet/，构建后进 dist/webpet/。关掉标签页即消失。 -->
-<script src="./webpet/src/columbina-webpet.js" defer></script>
+<!-- 网页版桌宠：等待首屏加载空闲后再注入，避免抢占首屏关键带宽；关掉标签页即消失。 -->
+<script>
+window.addEventListener('load', function () {
+  var mountPet = function () {
+    var s = document.createElement('script');
+    s.src = './webpet/src/columbina-webpet.js';
+    s.defer = true;
+    document.body.appendChild(s);
+  };
+  if ('requestIdleCallback' in window) requestIdleCallback(mountPet, { timeout: 2500 });
+  else setTimeout(mountPet, 600);
+});
+</script>
 </body>
 </html>

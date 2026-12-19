@@ -21,9 +21,11 @@
     <IntroSection />
     <WorksSection />
     <GameSection @play="gate('game')" />
+    <VenuePreviewSection />
     <TimelineSection />
     <CtaSection @join="joinOpen = true" @signup="gate('signup')" @venue="gate('venue')" />
     <SiteFooter />
+    <MoonPhaseNav />
   </template>
 
   <JoinModal :open="joinOpen" @close="joinOpen = false" />
@@ -40,9 +42,11 @@ import HeroSection from './components/HeroSection.vue'
 import IntroSection from './components/IntroSection.vue'
 import WorksSection from './components/WorksSection.vue'
 import GameSection from './components/GameSection.vue'
+import VenuePreviewSection from './components/VenuePreviewSection.vue'
 import TimelineSection from './components/TimelineSection.vue'
 import CtaSection from './components/CtaSection.vue'
 import SiteFooter from './components/SiteFooter.vue'
+import MoonPhaseNav from './components/MoonPhaseNav.vue'
 import JoinModal from './components/JoinModal.vue'
 import LandscapeGate from './components/LandscapeGate.vue'
 import { useAuth } from './composables/useAuth'
@@ -71,6 +75,16 @@ const pendingTarget = ref('')
 
 /* 右上角登录按钮登录成功后回到当前视图 */
 const authReturnTo = computed(() => (view.value === 'signup' ? '/#/signup' : '/'))
+
+/* 投稿页 / 后台自动隐藏右下角网页桌宠，防止遮挡表单与按钮 */
+watch(
+  view,
+  (v) => {
+    if (typeof document === 'undefined') return
+    document.body.classList.toggle('hide-webpet', v === 'signup' || v === 'admin')
+  },
+  { immediate: true }
+)
 
 function go(next) {
   view.value = next
@@ -148,6 +162,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', onHashChange)
+  document.body.classList.remove('hide-webpet')
   if (revealObserver) {
     revealObserver.disconnect()
     revealObserver = null

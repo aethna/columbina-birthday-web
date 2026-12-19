@@ -7,7 +7,15 @@
           <h2>{{ t('与哥伦比娅一起玩游戏') }}</h2>
           <p>{{ t('「梦境游廊」已经开启——陪她穿过云隙、踏过月岩，或在月色里落下一枚棋子。') }}</p>
           <div class="chips">
-            <span v-for="g in GAMES" :key="g">{{ t(g) }}</span>
+            <span
+              v-for="g in GAMES"
+              :key="g.name"
+              :class="{ ranked: g.ranked }"
+              :title="g.ranked ? t('含 QQ 积分排行榜') : undefined"
+            >
+              <i v-if="g.ranked" class="rank-star" aria-hidden="true">✦</i>
+              {{ t(g.name) }}
+            </span>
           </div>
           <a class="btn play-btn" href="./game/index.html" @click.prevent="$emit('play')">
             {{ t('与哥伦比娅一起玩游戏') }} <span class="arr">↗</span>
@@ -31,13 +39,15 @@ defineEmits(['play'])
 
 const { t } = useI18n()
 
+/* 同步线上全部 7 款梦境游廊小游戏（前 5 款已接入服务端权威 QQ 排行榜） */
 const GAMES = [
-  '云隙轻歌',
-  '无尽巡游',
-  '月亮棋',
-  '星月五子棋',
-  '提瓦特战力党',
-  '娅娅猫向前冲',
+  { name: '云隙轻歌', ranked: true },
+  { name: '无尽巡游', ranked: true },
+  { name: '月下消消乐', ranked: true },
+  { name: '月亮棋', ranked: true },
+  { name: '星月五子棋', ranked: true },
+  { name: '提瓦特战力党', ranked: false },
+  { name: '娅娅猫向前冲', ranked: false },
 ]
 </script>
 
@@ -60,16 +70,34 @@ const GAMES = [
 .play p{color:var(--ink-dim);font-size:15px;max-width:560px}
 .chips{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 30px}
 .chips span{
-  font-size:12px;letter-spacing:.16em;color:var(--blue);
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;letter-spacing:.14em;color:var(--blue);
   border:1px solid var(--line);border-radius:99px;padding:5px 14px;
   background:rgba(157,184,232,.06);
+  transition:border-color .3s,color .3s,background .3s;
 }
+.chips span.ranked{
+  border-color:rgba(230,200,138,.26);
+  background:linear-gradient(135deg,rgba(157,184,232,.08),rgba(230,200,138,.06));
+}
+.chips span:hover{border-color:rgba(230,200,138,.48);color:var(--moon)}
+.rank-star{font-style:normal;color:var(--gold);font-size:10px;opacity:.9}
 .play-btn{padding:15px 40px;letter-spacing:.16em}
 .play-btn:hover:not(:disabled) .arr{transform:translate(4px,-2px)}
 /* 装饰月轮 */
 .play-art{position:relative;justify-self:center;width:100%;max-width:200px;aspect-ratio:1/1;display:grid;place-items:center}
-.play-art .ring{position:absolute;inset:0;border:1px solid rgba(157,184,232,.22);border-radius:50%;animation:spin 22s linear infinite}
-.play-art .ring-2{inset:26px;border-style:dashed;animation-duration:32s;animation-direction:reverse}
+.play-art .ring{
+  position:absolute;inset:0;border:1px solid rgba(157,184,232,.22);border-radius:50%;
+  @media (prefers-reduced-motion: no-preference) {
+    animation:spin 22s linear infinite;
+  }
+}
+.play-art .ring-2{
+  inset:26px;border-style:dashed;
+  @media (prefers-reduced-motion: no-preference) {
+    animation-duration:32s;animation-direction:reverse;
+  }
+}
 .play-art .moon{
   width:88px;height:88px;border-radius:50%;
   background:radial-gradient(circle at 34% 30%,#fdfefe,#cdd9f2 62%,#8fa6d4);

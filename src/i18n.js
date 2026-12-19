@@ -2,9 +2,8 @@ import { ref, computed, watch } from 'vue'
 
 /**
  * 响应式多语言模块（zh / en）。
- * - 摒弃原有的 MutationObserver 全树文本硬替换与 location.reload()，改为 Vue 响应式字典计算；
  * - 组件通过 `const { t, isEnglish, locale, setLocale } = useI18n()` 获取译文，切换语言零刷新即时生效；
- * - 支持 `{0}` / `{name}` 占位符以及既有正则模式回退（如服务端错误消息或复合状态串）。
+ * - 支持 `{0}` / `{name}` 占位符以及既有正则模式回退。
  */
 const STORAGE_KEY = 'columbina-language'
 
@@ -28,6 +27,15 @@ const exact = new Map(Object.entries({
   '天': 'DAYS', '时': 'HOURS', '分': 'MINUTES', '秒': 'SECONDS',
   '☾ 生日会已经开始 ❋': '☾ The celebration has begun ❋',
   '↓向 下↓': '↓ SCROLL ↓',
+  '滚动至企划介绍': 'Scroll to project introduction',
+  '页面章节导航': 'Section navigation',
+  '回到顶部': 'Back to top',
+  '首屏': 'Top',
+  '企划介绍': 'About',
+  '梦境游廊': 'Dream Arcade',
+  '月下会场': 'Moonlit Venue',
+  '参与企划': 'Join',
+
   '一场献给月亮的': 'A Birthday Celebration',
   '生日企划': 'Dedicated to the Moon',
   '哥伦比娅·希珀塞莱尼娅，前至冬愚人众第三席「': 'Columbina Hyposelenia, formerly the Third of the Fatui Harbingers, “',
@@ -43,32 +51,68 @@ const exact = new Map(Object.entries({
   '生日：1月14日': 'Birthday: January 14',
   '标志：镂空眼罩 · 翅膀头饰': 'Signature: Hollow eye veil · Winged headdress',
   '家：挪德卡莱·银月之庭': 'Home: Silvermoon Hall, Nod-Krai',
+
   '企划内容': 'Celebration Projects',
   '以下产出将于生日当天（1月14日）一同公开。': 'The following works will be released together on her birthday, January 14.',
-  '手书': 'Fan Animation', '音乐': 'Music', '其他': 'Other', '筹备中': 'In Preparation',
+  '手书': 'Fan Animation',
+  '以逐帧笔触，描摹月光与羽翼的梦境': 'Frame-by-frame strokes tracing dreams of moonlight and wings',
+  '音乐': 'Original Music',
+  '夜色里的摇篮曲与献给少女的咏叹': 'Lullabies in the night and an aria dedicated to the Maiden',
+  '光影流转间，与她在霜月下共舞': 'Dancing beside her beneath the frost moon in flowing light',
+  '其他': 'More Creations',
+  '插画、混剪、原琴与万千心意汇聚': 'Illustrations, edits, lyre melodies, and countless blessings',
+  '筹备中': 'In Preparation',
+
   '与哥伦比娅一起玩游戏': 'Play with Columbina',
   '「梦境游廊」已经开启——陪她穿过云隙、踏过月岩，或在月色里落下一枚棋子。': 'The Dream Arcade is open—fly through cloudbreaks, cross moonlit crags, or place a piece beneath the moon with her.',
   '云隙轻歌': 'Song Through the Clouds',
   '无尽巡游': 'Endless Sojourn',
+  '月下消消乐': 'Moonlit Match-3',
   '月亮棋': 'Moon Chess',
   '星月五子棋': 'Starlit Gomoku',
   '提瓦特战力党': 'Teyvat Power Dice',
   '娅娅猫向前冲': 'Columbina Cat Dash',
+  '含 QQ 积分排行榜': 'Includes QQ Leaderboard',
+
+  '月下会场 · 先行掠影': 'Moonlit Venue · First Glimpse',
+  '两座为她筑起的月夜世界——2D 俯视探索小镇与 WebGPU 3D 霜月疆域。收集邀请函、乘坐至东列车，或乘月亮船驶向星夜彼岸。': 'Two moonlit worlds built for her—a 2D exploratory town and a WebGPU 3D Frostmoon realm. Deliver invitations, board the Snezhnayan train, or sail a crescent boat across the starry night.',
+  '3D 霜月会场 · 实机体验': 'Explore 3D Frostmoon Venue',
+  '2D 庆典小镇 · 1月14日开启': '2D Town · Opens Jan 14',
+  '2D & 3D 互动会场 · 1月14日正式开启': '2D & 3D Interactive Venues · Opens Jan 14',
+  '银月荒原 · 霜月环线': 'Silvermoon Reach · Frostmoon Line',
+  '3D WebGPU 会场 · 至东列车与月亮船星夜往返': '3D WebGPU Venue · Snezhnayan Express & Crescent Boat Voyage',
+  '流光浅滩 · 伴月同行': 'Luminous Shallows · Moonlit Walk',
+  '星辉倒映的月下长滩，聆听夜色与潮汐的低语': 'Starlight mirrored across shimmering shoals, whispering with the tide',
+  '星船草甸 · 远空遗迹': 'Starship Meadow · Skyward Crater',
+  '坠落花海的银翼飞船，与伙伴们在此驻足守望': 'A silver-winged vessel resting in blooming meadows beneath the cosmos',
+  '林间信箱 · 五封邀约': 'Woodland Mailbox · Five Invitations',
+  '2D 庆典小镇 · 投递生日请柬，召集伙伴共赴盛宴': '2D Town · Deliver birthday invitations and gather companions for the feast',
+  '上一张场景': 'Previous scene',
+  '下一张场景': 'Next scene',
+  '选择预览场景': 'Choose preview scene',
+  '暂停轮播': 'Pause slideshow',
+  '自动轮播': 'Play slideshow',
+
   '登录': 'Sign in', '退出': 'Sign out', '退出登录': 'Sign out',
   '登录后即可参加': 'Sign in to join in',
   '使用 QQ 登录': 'Sign in with QQ',
-  '小游戏、会场与「我要参与」需要先登录 QQ；只想四处看看的话，不登录也完全没问题。': 'The games, the venue, and “Join the Celebration” require a QQ sign-in. Just looking around? No sign-in needed.',
+  '「梦境游廊」小游戏（含积分排行榜）与互动会场需要先登录 QQ；「我要参与」投稿与浏览主页无需登录。': 'The Dream Arcade games (with leaderboards) and interactive venue require a QQ sign-in. Submitting works via “Join Us” or browsing requires no sign-in.',
   '登录验证已过期或来源不可信，请重新点一次登录。': 'This sign-in attempt expired or came from an untrusted source. Please try again.',
   'QQ 登录没有成功，请稍后再试。': 'QQ sign-in did not go through. Please try again later.',
   '哥伦比娅的朋友': 'A friend of Columbina',
+
   '企划时间线': 'Project Timeline',
   '2026 · 秋': 'AUTUMN · 2026', '企划筹备': 'Project Preparation',
   '确定企划方向，搭建宣传小站，公开征集参与。': 'Set the creative direction, launch the campaign site, and open public participation.',
+  '已完成': 'Completed',
   '2026 · 冬': 'WINTER · 2026', '创作进行时': 'Creation in Progress',
   '企划内容创作中，欢迎提出宝贵建议': 'The celebration works are in production. Your suggestions are always welcome.',
+  '进行中': 'In Progress',
   '2027 · 1月14日': 'JANUARY 14 · 2027',
   '新月再梦听羽生': "Where Feathers Bloom in the New Moon's Dream",
   '全部产出正式公开。生日快乐！哥伦比娅！': 'All works are officially released. Happy birthday, Columbina!',
+  '即将到来': 'Upcoming',
+
   '愿你也沐浴着月光': 'May Moonlight Shine Upon You, Too',
   '如果你也喜欢这位月之少女，欢迎加入这场企划——无论是投稿、赞助、留下祝福，还是仅仅在生日那天说一声「生日快乐」，都是月光的一部分。': 'If you love this moon maiden too, join our celebration. Whether you submit a work, support the project, leave a blessing, or simply say “Happy Birthday” on that day, you are part of the moonlight.',
   '我要参与': 'Join Us',
@@ -111,7 +155,7 @@ const exact = new Map(Object.entries({
   '请选择': 'Select', '作品预计时间': 'Estimated Duration', '作品大致简介': 'Work Summary', '简单介绍作品内容': 'Briefly introduce your work',
   '作品是否涉及哥伦比娅以外的其他角色': 'Does the work feature characters other than Columbina?', '否': 'No', '是': 'Yes',
   '当前作品进展（选填）': 'Current Progress (Optional)', '暂不填写': 'Prefer Not to Say',
-  '仅有构想': 'Concept Only', '已开始制作': 'Production Started', '已有初稿': 'First Draft Ready', '接近完成': 'Nearly Complete', '已完成': 'Complete',
+  '仅有构想': 'Concept Only', '已开始制作': 'Production Started', '已有初稿': 'First Draft Ready', '接近完成': 'Nearly Complete',
   '除哥伦比娅外涉及角色': 'Other Featured Characters',
   '一行一个角色名，至少保留一个。': 'Enter one character per line; at least one is required.', '角色名': 'Character Name',
   '作品预览（选填）': 'Work Preview (Optional)', '提供链接': 'Provide a Link', '上传文件': 'Upload Files', '暂不提供': 'Not Now',
@@ -168,7 +212,7 @@ const patterns = [
   [/^用时 (.+) · 平均 (.+)$/, 'Time $1 · Average $2'],
   [/^(\d+) 秒$/, '$1 sec'],
   [/^(\d+) 分 (\d+) 秒$/, '$1 min $2 sec'],
-  [/^正在修改投稿 (.+)，保存后会覆盖原内容，编号不变。$/, 'Editing submission $1. Saving will replace its contents while preserving the ID.'],
+  [/^第 (\d+) \/ (\d+) 张：(.+)$/, 'Slide $1 of $2: $3'],
 ]
 
 function interpolate(str, params) {
@@ -214,7 +258,7 @@ function syncDocumentLang(lang) {
   if (description) {
     description.content = en
       ? 'A fan-made birthday celebration for Columbina Hyposelenia from Genshin Impact.'
-      : '原神角色哥伦比娅生日企划宣传站 · 新月再梦听羽生'
+      : '愿此月夜，献予哥伦比娅——《新月再梦听羽生》原神哥伦比娅 2027 生日企划宣传站，集结手书、音乐、MMD、梦境游廊小游戏与月下互动会场。'
   }
 }
 

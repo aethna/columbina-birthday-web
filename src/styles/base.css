@@ -1,6 +1,6 @@
 /* ============================================================
    新月再梦听羽生 · 全局公共样式
-   包含：设计变量、reset、背景层、通用区块工具类、公共按钮原子类
+   包含：设计变量、reset、背景层、通用区块工具类、公共按钮与悬浮胶囊材质
    ============================================================ */
 :root{
   --bg:#05070f;
@@ -13,11 +13,16 @@
   --blue-deep:#4a6aa8;
   --gold:#e6c88a;
   --line:rgba(157,184,232,.14);
+  --glass-bg:linear-gradient(135deg,rgba(14,22,48,.82),rgba(34,24,56,.78));
+  --glass-border:rgba(194,211,246,.3);
+  --glass-shadow:0 10px 32px rgba(0,0,0,.34),inset 0 0 18px rgba(157,184,232,.08);
   --serif:'LXGW WenKai','Noto Serif SC',serif;
   --sans:'Noto Sans SC',-apple-system,'Microsoft YaHei',sans-serif;
 }
 *{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: no-preference) {
+  html{scroll-behavior:smooth}
+}
 body{
   background:var(--bg);
   color:var(--ink);
@@ -45,6 +50,9 @@ body{
 section{position:relative;padding:96px 0}
 .reveal{opacity:0;transform:translateY(28px);transition:opacity 1s cubic-bezier(.2,.6,.2,1),transform 1s cubic-bezier(.2,.6,.2,1)}
 .reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion: reduce) {
+  .reveal{opacity:1;transform:none;transition:none}
+}
 .eyebrow{
   font-size:13px;letter-spacing:.42em;color:var(--blue);text-transform:uppercase;
   display:flex;align-items:center;gap:14px;margin-bottom:22px;
@@ -59,6 +67,10 @@ hr.orn{
   background:linear-gradient(90deg,transparent,var(--blue-deep),transparent);
 }
 .mono{font-family:ui-monospace,Consolas,monospace;color:var(--moon)}
+.visually-hidden{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
+}
 
 /* ---------- 公共鎏金与幽灵按钮 ---------- */
 .btn{
@@ -70,6 +82,7 @@ hr.orn{
   transition:transform .35s,box-shadow .35s,opacity .3s,color .3s,border-color .3s;
 }
 .btn:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 14px 44px rgba(230,200,138,.4)}
+.btn:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 .btn:disabled{opacity:.42;cursor:not-allowed;box-shadow:none;transform:none}
 .btn .arr{transition:transform .35s}
 .btn:hover:not(:disabled) .arr{transform:translateX(5px)}
@@ -82,23 +95,43 @@ hr.orn{
 }
 .btn.ghost:hover:not(:disabled){color:var(--gold);border-color:rgba(230,200,138,.5);box-shadow:none;transform:translateY(-2px)}
 
+/* ---------- 顶部悬浮控件统一月光毛玻璃胶囊 ---------- */
+.language-switcher{
+  position:fixed;z-index:10020;
+  top:max(22px,env(safe-area-inset-top));
+  left:calc(max(22px,env(safe-area-inset-left)) + 56px);
+  display:flex;align-items:center;gap:8px;height:44px;padding:0 11px;
+  border:1px solid var(--glass-border);border-radius:999px;
+  background:var(--glass-bg);box-shadow:var(--glass-shadow);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  font-family:var(--sans);color:#d9e4fb;
+}
+.language-switcher>span{color:var(--gold);font-size:11px;filter:drop-shadow(0 0 7px rgba(230,200,138,.8))}
+.language-switcher i{width:1px;height:14px;background:rgba(194,211,246,.24)}
+.language-switcher button{border:0;background:none;color:rgba(226,233,250,.62);font:500 12px/1 var(--sans);letter-spacing:.06em;padding:6px 8px;border-radius:99px;cursor:pointer;transition:.25s}
+.language-switcher button:hover{color:#fff}
+.language-switcher button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.language-switcher button.active{color:#fff;background:rgba(180,199,241,.2);box-shadow:0 0 14px rgba(157,184,232,.18)}
+
+@media(max-width:600px){
+  .language-switcher{
+    top:max(12px,env(safe-area-inset-top));
+    left:calc(max(12px,env(safe-area-inset-left)) + 48px);
+    height:38px;padding:0 9px;gap:6px;
+  }
+}
+
 /* ---------- 响应式（公共部分） ---------- */
-/* 手机竖屏才用紧凑样式；横屏保持电脑端布局 */
 @media(max-width:860px) and (orientation:portrait){
   section{padding:72px 0}
 }
 
-.language-switcher{
-  position:fixed;z-index:10020;top:max(22px,env(safe-area-inset-top));left:max(82px,calc(env(safe-area-inset-left) + 64px));
-  display:flex;align-items:center;gap:8px;height:46px;padding:0 10px;border:1px solid rgba(194,211,246,.34);border-radius:999px;
-  background:linear-gradient(135deg,rgba(16,25,53,.9),rgba(45,29,68,.84));box-shadow:0 10px 32px rgba(0,0,0,.3),inset 0 0 18px rgba(157,184,232,.08);
-  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font-family:var(--sans);color:#d9e4fb;
+/* 投稿页 / 管理后台自动隐藏右下角网页桌宠，防止窄屏遮挡表单输入与提交按钮 */
+body.hide-webpet [data-webpet="columbina"]{
+  opacity:0 !important;
+  pointer-events:none !important;
+  transition:opacity .3s ease;
 }
-.language-switcher>span{color:var(--gold);font-size:11px;filter:drop-shadow(0 0 7px rgba(230,200,138,.8))}
-.language-switcher i{width:1px;height:14px;background:rgba(194,211,246,.24)}
-.language-switcher button{border:0;background:none;color:rgba(226,233,250,.62);font:500 12px/1 var(--sans);letter-spacing:.06em;padding:5px 7px;border-radius:99px;cursor:pointer;transition:.25s}
-.language-switcher button:hover{color:#fff}.language-switcher button.active{color:#fff;background:rgba(180,199,241,.18);box-shadow:0 0 14px rgba(157,184,232,.15)}
-@media(max-width:600px){.language-switcher{top:max(12px,env(safe-area-inset-top));left:max(62px,calc(env(safe-area-inset-left) + 52px));height:40px;transform:none}}
 
 html[lang="en"] .countdown{gap:clamp(24px,4vw,48px);margin-bottom:88px;flex-wrap:nowrap}
 html[lang="en"] .countdown .cd-item{min-width:104px}
