@@ -4,7 +4,6 @@
     :class="{ playing }"
     type="button"
     :aria-label="t(playing ? '关闭背景音乐' : '播放背景音乐')"
-    :aria-pressed="playing"
     :title="t(playing ? '关闭背景音乐' : '播放背景音乐')"
     @click="toggle"
   >
@@ -180,26 +179,40 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .audio-toggle{
-  position:fixed;z-index:60;top:22px;left:22px;
-  width:46px;height:46px;padding:0;cursor:pointer;
+  position:fixed;z-index:10020;
+  top:max(22px,env(safe-area-inset-top));
+  left:max(22px,env(safe-area-inset-left));
+  width:44px;height:44px;padding:0;cursor:pointer;
   display:grid;place-items:center;
-  border:1px solid var(--line);border-radius:50%;
-  background:rgba(8,12,26,.42);
-  backdrop-filter:blur(6px);
+  border:1px solid var(--glass-border);border-radius:50%;
+  background:var(--glass-bg);
+  box-shadow:var(--glass-shadow);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
   color:var(--blue);
-  transition:color .35s,border-color .35s,background .35s,transform .35s;
+  transition:color .3s,border-color .3s,transform .3s,box-shadow .3s;
 }
-.audio-toggle:hover{color:var(--gold);border-color:rgba(230,200,138,.5);background:rgba(8,12,26,.62);transform:translateY(-2px)}
-.audio-toggle.playing{color:var(--moon);border-color:rgba(157,184,232,.4)}
-.audio-icon{width:22px;height:22px;display:block;overflow:visible}
+.audio-toggle:hover{
+  color:var(--gold);
+  border-color:rgba(230,200,138,.55);
+  transform:translateY(-2px);
+}
+.audio-toggle:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.audio-toggle.playing{color:var(--moon);border-color:rgba(194,211,246,.42)}
+.audio-icon{width:20px;height:20px;display:block;overflow:visible}
 .spk{fill:currentColor;stroke:none}
 .wave,.slash{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
 .slash{stroke:var(--gold)}
-.audio-toggle.playing .wave{animation:pulse 1.8s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
+@media (prefers-reduced-motion: no-preference) {
+  .audio-toggle.playing .wave{animation:pulse 1.8s ease-in-out infinite}
+}
+@keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
 
-@media(max-width:520px){
-  .audio-toggle{top:12px;left:12px;width:40px;height:40px}
-  .audio-icon{width:19px;height:19px}
+@media(max-width:600px){
+  .audio-toggle{
+    top:max(12px,env(safe-area-inset-top));
+    left:max(12px,env(safe-area-inset-left));
+    width:38px;height:38px;
+  }
+  .audio-icon{width:18px;height:18px}
 }
 </style>

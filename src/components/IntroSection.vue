@@ -1,5 +1,5 @@
 <template>
-  <section class="intro">
+  <section id="about" class="intro">
     <div class="wrap">
       <div class="cols">
         <div class="reveal">

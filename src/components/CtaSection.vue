@@ -1,5 +1,5 @@
 <template>
-  <section>
+  <section id="join">
     <div class="wrap">
       <div class="cta reveal">
         <div class="eyebrow" style="justify-content:center">Join</div>
