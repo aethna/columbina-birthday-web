@@ -1,5 +1,6 @@
 import { Component, useRef, useState, type ReactNode, type ComponentType } from 'react';
 import { prepareStartup, type StartupGPU } from '../core/startupBench';
+import { enterImmersiveLandscape } from '../core/utils/mobileView';
 
 const params = new URLSearchParams(location.search);
 const choices = [['auto','自动推荐'],['high','高画质'],['balanced','平衡'],['low','轻量 · 核显']];
@@ -43,6 +44,9 @@ export function Launch() {
     }
     async function start() {
         if (started.current) return;
+        /* 手机端沉浸式横屏（任务11）：必须在点击手势里同步发起，
+           不能等下面的 await 之后（浏览器会因失去用户手势而拒绝全屏）。 */
+        enterImmersiveLandscape();
         started.current=true; setBusy(true);
         try {
             const gpu=(navigator as Navigator & {gpu?:StartupGPU}).gpu;
@@ -60,7 +64,7 @@ export function Launch() {
     }
     if (Game) return <SceneBoundary fail={fail}><Game /></SceneBoundary>;
     if (photo) return <main className="arrival"><section>
-        <h1>霜月留影</h1><img src="/venue/game/photo_feast.jpg" alt="生日宴会合影" />
+        <h1>霜月留影</h1><img src="/venue/game/photo_feast.jpg" alt="生日宴会合影" style={{display:'block',width:'100%',maxHeight:'64vh',objectFit:'contain',objectPosition:'center'}} />
         <p>轻量相册 · 无需 3D 加速</p>
         <button onClick={()=>setPhoto(false)}>返回</button>
     </section></main>;
@@ -85,7 +89,7 @@ export function Launch() {
                 </select></label>
             </div>
             <button className="enter" onClick={start} disabled={busy}>{busy ? opening || (tier==='auto'?'正在测试画质…':'正在打开会场…') : '进入会场  ·  START'}</button>
-            <p className="entry-keys">WASD 移动　F 互动　M 地图<br/>空格跳跃，长按滑翔　·　进入深水自动游泳<br/>霜月原站在会场草地外　·　站台按 F 叫车或登车</p>
+            <p className="entry-keys">WASD 移动　F 互动　M 地图<br/>空格：地面跳起 · 空中再按展开/收起风之翼（不必按住）<br/>进入深水自动游泳<br/>霜月原站在会场草地外　·　站台按 F 叫车或登车</p>
         </>}
         {!busy && <button className="no-gpu" onClick={()=>setPhoto(true)}>只看宴会合影</button>}
         {!busy && <p style={{fontSize:11,opacity:.7,margin:'8px 0 0'}}>月夜花海：白枝Siraeda　·　列车：miHoYo / paierer　·　轨道：Kenney</p>}

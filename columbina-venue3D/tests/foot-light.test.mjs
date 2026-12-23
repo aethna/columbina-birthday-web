@@ -138,7 +138,7 @@ for (const glide of [false, true]) {
         for (let i = 0; i < 210; i++) {
             const speed = land >= 0 ? 2 : 0;
             stepLocomotion(s, { dt: 1 / 60, groundY: y, walkY: y, depth: 0, waterY: 0, speed,
-                pressed: i === 1, held: glide && i > 0, teleport: false });
+                pressed: i === 1 || (glide && i === 10), held: glide && i > 0, teleport: false });
             player.position.y = s.y;
             if (s.mode === 'glide') sawGlide = true;
             if (wasAir && s.contact) land = i;

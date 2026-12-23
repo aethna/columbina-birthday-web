@@ -45,6 +45,22 @@ export function mountMoonFlight(scene:T.Scene, renderer:Parameters<typeof loadMo
         enabled:()=>moon.phase==='visit'&&present(name),
         onUse:()=>useGameStore2.getState().openDialog(name,lines),
     }));
+    // 月亮船本体也可用互动键（F）上船/返回，与面板按钮共用 board()。
+    let dockNear=false;
+    const uiFree=()=>{
+        const s=useGameStore.getState(),q=useGameStore2.getState();
+        return s.isControlEnabled&&!q.dialog&&!q.fade&&!q.albumOpen&&!q.photo&&q.writingIndex<0;
+    };
+    unregister.push(registerInteractable({
+        id:'moon:boat',x:skiff.x,z:skiff.z,label:'月亮船',hint:()=> '上船启航',radius:3.75,
+        enabled:()=>uiFree()&&moon.phase==='dock'&&dockNear,
+        onUse:()=>board(),
+    }));
+    unregister.push(registerInteractable({
+        id:'moon:boat:return',zone:'sky',x:landing.x,z:landing.z,label:'月亮船',hint:()=> '上船返回',radius:6.5,
+        enabled:()=>uiFree()&&moon.phase==='visit'&&moon.wait<=0,
+        onUse:()=>board(),
+    }));
     const pos=new T.Vector3(),eye=new T.Vector3(),focus=new T.Vector3();
     const dock=new T.Vector3(skiff.x,skiff.y,skiff.z);
     function restoreBoat(){if(boat){boat.position.set(0,0,0);boat.rotation.set(0,0,0);}}
@@ -78,7 +94,7 @@ export function mountMoonFlight(scene:T.Scene, renderer:Parameters<typeof loadMo
             boat.traverse((o:T.Object3D)=>{if(o instanceof T.Mesh){o.position.set(0,0,0);o.visible=true;}});
         }
         clearNearest();passenger=p;p.userData.riding=ride;
-        Object.assign(m,{mode:'ground',canInteract:false,contact:true,vy:0,depth:0,glideTime:0,glideWeight:0,airWeight:0,swimWeight:0,landingTime:-1,pendingTeleport:false,speed:0});
+        Object.assign(m,{mode:'ground',canInteract:false,contact:true,vy:0,depth:0,glideTime:0,glideWeight:0,glideOn:false,airWeight:0,swimWeight:0,landingTime:-1,pendingTeleport:false,speed:0});
         state.setCameraMode(CameraMode.Follow);angle=0;pitch=.29;distance=6.6;
         sync(false);
     }
@@ -107,9 +123,11 @@ export function mountMoonFlight(scene:T.Scene, renderer:Parameters<typeof loadMo
             if(!boat)return;
             if(!moon.active){
                 const near=free&&nearMoonBoat(p.position);
+                dockNear=near;
                 if(near!==useMoonPanel.getState().near){if(near)prepare();sync(near);}
                 return;
             }
+            dockNear=false;
             const prev=moon.phase;
             moon.step(dt);
             if(prev!==moon.phase){

@@ -15,9 +15,15 @@
  * 这个组件是**纯提示**：一个字的交互都没有。鼠标点它必须直接穿到 3D 画布上，
  * 否则玩家想在 NPC 面前转个视角都会被这条提示挡住。
  * 触发逻辑在 `core/game/interact.ts` 的全局 KeyF 监听里，与这里无关。
+ *
+ * ── 任务11（2026-12-22）手机端例外 ─────────────────────────────────
+ * 触屏设备没有 F 键，所以**只在触屏 pointer（coarse）下**提示条本身变成可点按钮：
+ * onPointerDown 直接调 `fireInteract()`。鼠标 pointer 仍然穿透，规则不变。
  */
 import { useEffect, useState } from 'react';
-import { interactState } from '../core/game/interact';
+import { interactState, fireInteract } from '../core/game/interact';
+import { isTouchDevice } from '../core/utils/mobileView';
+import { MoonCrest } from './HudOrnament';
 
 /** 与 interactState 对齐的一份快照 —— 只放要渲染的字段。 */
 interface HintSnap {
@@ -59,70 +65,45 @@ export function InteractHint() {
     }, []);
 
     const on = snap.id !== null;
+    /* 触屏设备：提示条可点 → 触发当前互动目标（鼠标仍穿透，保持「F 键」规则）。 */
+    const touch = isTouchDevice();
 
     return (
         <div
+            className="ui-hint"
+            onPointerDown={touch ? (e) => {
+                if (e.pointerType === 'mouse') return;
+                e.preventDefault();
+                fireInteract();
+            } : undefined}
             style={{
-                position: 'fixed',
-                left: '50%',
-                bottom: 88,
+                // 位置/底色/描边统一在 moonHud.css（.ui-hint）；这里只留每帧会变的出场态。
                 transform: `translateX(-50%) translateY(${on ? 0 : 8}px)`,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 6,
-                padding: '9px 16px 10px',
-                borderRadius: 12,
-                background: 'rgba(12,14,22,0.62)',
-                backdropFilter: 'blur(6px)',
-                WebkitBackdropFilter: 'blur(6px)',
-                border: '1px solid rgba(255,255,255,0.10)',
-                boxShadow: '0 8px 24px rgba(0,0,0,0.42)',
-
                 // 出现/消失：淡入淡出 + 轻微上浮。隐藏时连指针事件也一起关掉。
                 opacity: on ? 1 : 0,
                 visibility: on ? 'visible' : 'hidden',
-                pointerEvents: 'none',
-                transition: 'opacity 0.18s ease, transform 0.18s ease, visibility 0s linear 0.18s',
-                userSelect: 'none',
-                zIndex: 30,
+                pointerEvents: on && touch ? 'auto' : 'none',
+                touchAction: 'manipulation',
+                cursor: touch ? 'pointer' : undefined,
             }}
         >
             {/* 第一行：目标名（例如「窗前的书桌」） */}
-            <div
-                style={{
-                    fontSize: 15,
-                    fontWeight: 600,
-                    color: '#ffffff',
-                    textShadow: '0 2px 6px rgba(0,0,0,0.6)',
-                    whiteSpace: 'nowrap',
-                }}
-            >
-                {snap.label}
+            <div className="ui-hint-title">
+                <MoonCrest size={14} className="ui-hint-crest" />
+                <div className="ui-hint-label">{snap.label}</div>
             </div>
 
             {/* 第二行：【F】圆角小方框 + 副标题（动态计数，例如「邀请函 3/11」） */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="ui-hint-row">
                 <span
-                    style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        width: 24,
-                        height: 24,
-                        border: '1px solid rgba(255,255,255,0.5)',
-                        borderRadius: 5,
-                        color: '#ffffff',
-                        fontSize: 13,
-                        fontWeight: 700,
-                        lineHeight: 1,
-                        // 纯 CSS 画的键帽，不引图片 —— 一个 24px 的方框不值得多一个网络请求
-                        boxShadow: 'inset 0 -2px 0 rgba(255,255,255,0.14)',
-                    }}
+                    className="ui-hint-key"
+                    /* 键帽是纯 CSS + 细金线画的（.ui-hint-key），不引图片；
+                       只有触屏「点按」胶囊需要宽度自适应，其余尺寸都在样式表里。 */
+                    style={{ width: touch ? 'auto' : undefined }}
                 >
-                    F
+                    {touch ? '点按' : 'F'}
                 </span>
-                <span style={{ fontSize: 13, color: '#e8d8a8', whiteSpace: 'nowrap' }}>
+                <span className="ui-hint-sub">
                     {snap.hint}
                 </span>
             </div>

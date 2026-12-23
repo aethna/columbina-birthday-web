@@ -18,9 +18,10 @@
 import { WORLD_SIZE, WORLD_DEPTH, WORLD_NORTH, tdiff, tdiffZ, wrapZ } from './worldWrap';
 import { worldHeightCPU, isPondZone, POND_DEPTH_MAX, regionWeights, REGION_BY_ID } from './worldRegions';
 import { pondDepthAt, POND_CX, POND_CZ, POND_R_OUT, WATER_ON } from './world/waterState';
-import { forestDensity, onPath } from './forest';
+import { forestDensity, collectMapSlabs, CHUNK } from './forest';
 import { coastAt, COASTS, SEA_Y, seaBed } from './world/coasts';
 import { southWeight, southTone } from './world/south';
+import { rangeAt } from './world/ranges';
 import { RAIL_ON } from './world/railway';
 import { courts, SHORE_RADIUS } from './world/moonSites';
 
@@ -54,15 +55,15 @@ export function mapPercent(v: number, axis: 'x' | 'z', venueHalf?: number): numb
  *    第一版照搬了游戏里的地面色（稀疏 #93372c / 密林 #6e363c），
  *    两者只差 8% 亮度，实机截图整张图是一片看不出结构的红 —— 林窗、密林全糊了。
  *    现在稀疏用亮得多的 #b06848、密林用 #54282e，林分结构一眼可辨。 */
-const C_FOREST_OPEN: [number, number, number] = [176, 104, 72];  // 疏林 / 林窗
-const C_FOREST_DEEP: [number, number, number] = [84, 40, 46];    // 密林
-const C_GRASS_LOW: [number, number, number] = [43, 114, 79];     // 林下与谷地
-const C_GRASS_HIGH: [number, number, number] = [125, 197, 102];   // 草坡亮部
-const C_VENUE: [number, number, number] = [178, 96, 44];         // 会场草坪（比森林亮，才认得出这是一块『场地』）
+const C_FOREST_OPEN: [number, number, number] = [218, 103, 69];  // 疏林 / 林窗
+const C_FOREST_DEEP: [number, number, number] = [119, 45, 42];    // 密林
+const C_GRASS_LOW: [number, number, number] = [75, 108, 52];     // 林下与谷地
+const C_GRASS_HIGH: [number, number, number] = [177, 196, 82];   // 草坡亮部
+const C_VENUE: [number, number, number] = [191, 103, 65];         // 会场草坪（比森林亮，才认得出这是一块『场地』）
 const C_VENUE_PLAZA: [number, number, number] = [238, 208, 162]; // 会场中心的石台
 const C_MOON: [number, number, number] = [196, 196, 206];        // 月壤（亮，才看得出环形山）
 const C_MOON_DARK: [number, number, number] = [96, 96, 112];     // 环形山内
-const C_PATH: [number, number, number] = [214, 178, 122];        // 土黄小路
+const C_PATH: [number, number, number] = [241, 206, 148];        // 土黄小路
 
 // 两张地图共用实测水深和调色板。湿区不再叠路网/林点，避免穿湖的假陆路。
 function paintWaterPixel(data: Uint8ClampedArray, o: number, x: number, z: number): boolean {
@@ -71,9 +72,9 @@ function paintWaterPixel(data: Uint8ClampedArray, o: number, x: number, z: numbe
         const h = seaBed(coast,x,z)-SEA_Y;
         const west = coast === COASTS[0];
         const t = Math.min(1,Math.max(0,-h/2));
-        data[o]   = h >= 0 ? (west ? 247 : 200) : 106-91*t;
-        data[o+1] = h >= 0 ? (west ? 180 : 232) : 235-(west ? 167 : 77)*t;
-        data[o+2] = h >= 0 ? (west ? 225 : 200) : 250-(west ? 55 : 17)*t;
+        data[o]   = h >= 0 ? (west ? 247 : 200) : 88-67*t;
+        data[o+1] = h >= 0 ? (west ? 180 : 232) : 217-(west ? 144 : 83)*t;
+        data[o+2] = h >= 0 ? (west ? 225 : 200) : 223-(west ? 65 : 60)*t;
         data[o+3] = 255;
         return true;
     }
@@ -154,10 +155,23 @@ export function paintRowsAt(
     x0: number,
     z0: number,
     step: number,
+    art?: Uint8ClampedArray,
 ): void {
     const N = res;
     const d = img.data;
     const venue = REGION_BY_ID.venue;
+    const slabs = new Uint8Array(N * (y1-y0));
+    const radius = Math.floor(.52 / step);
+    for (let cx = Math.floor((x0-radius*step)/CHUNK); cx < (x0+(N+radius)*step)/CHUNK; cx++) {
+        for (let cz = Math.floor((z0+(y0-radius)*step)/CHUNK); cz < (z0+(y1+radius)*step)/CHUNK; cz++) {
+            collectMapSlabs(cx, cz, p => {
+                const u = Math.floor((p.x-x0)/step), v = Math.floor((p.z-z0)/step);
+                for (let j=v-radius; j<=v+radius; j++) for (let i=u-radius; i<=u+radius; i++) {
+                    if (i>=0 && i<N && j>=y0 && j<y1) slabs[(j-y0)*N+i]=1;
+                }
+            });
+        }
+    }
     const arm = Math.max(1, Math.round(MAP_M_PER_PX / step));
     const run = arm * step;
 
@@ -168,11 +182,27 @@ export function paintRowsAt(
             const k = j * N + i;
             const o = k * 4;
 
-            if (paintWaterPixel(d, o, x, z)) continue;
+            if (paintWaterPixel(d, o, x, z)) {
+                // 海床决定水陆分界。手绘水纹仅在同属水面的格子里叠加。
+                if (art && d[o] < 110 && art[o+1] > art[o]+40 && art[o+2] > art[o]+40) {
+                    for (let ch=0; ch<3; ch++) d[o+ch] = .36*d[o+ch]+.64*art[o+ch];
+                }
+                continue;
+            }
+            let inkOffset = o;
             if(RAIL_ON){
                 const site=courts[x<0?0:1];
                 const dx=x-site.x,dz=z-site.z,dist=dx*dx+dz*dz;
-                if(dist<=SHORE_RADIUS**2){
+                // 手绘坛心在原稿 (12.7%,54.5%)、(86.3%,54.5%)。
+                // 在坛区按实际坛心对齐，外围 36 米平滑衔接，避免裁切、重影。
+                if (art && dist < (SHORE_RADIUS+36)**2) {
+                    const t = Math.min(1,(SHORE_RADIUS+36-Math.sqrt(dist))/36);
+                    const blend = t*t*(3-2*t);
+                    const u = i + Math.round((WORLD_SIZE*(x < 0 ? .127 : .863)+MAP_WEST-site.x)*blend/step);
+                    const v = j + Math.round((WORLD_DEPTH*.545+WORLD_NORTH-site.z)*blend/step);
+                    inkOffset = (v*N+u)*4;
+                }
+                if(!art && dist<=SHORE_RADIUS**2){
                     const r=Math.sqrt(dist), ring=x<0?43:52;
                     const bronze=Math.abs(r-ring)<1.8 || Math.abs(r-20)<1.4 || r>59;
                     const value=r<9?59:Math.round(125+12*Math.cos(.25*r)+7*Math.cos(12*Math.atan2(dz,dx)));
@@ -211,14 +241,18 @@ export function paintRowsAt(
             const hU = heights[(j >= arm ? j - arm : j) * N + i];
             const dx = (heights[k] - hL) / run;
             const dz = (heights[k] - hU) / run;
-            // 光照系数 0.55 ~ 1.35
-            const lit = 1 + (dx * 0.34 + dz * 0.34);
-            const L = lit < 0.45 ? 0.45 : lit > 1.45 ? 1.45 : lit;
-
-            /* ③ 路网：`onPath` 是等值线，画成浅土黄 */
-            // ⚠️ 给 0.72 会把路画成一张盖满全图的迷宫（实机截图上林分结构全被压住）。
-            //    石板路在游戏里只有约 3 m 宽，是**点缀**不是主体，地图上压低到 0.42。
-            const pathMix = onPath(x, z) ? 0.42 : 0;
+            // 每 6 米一层等高色阶，只有实际陡坡使用岩面色。
+            const slope = Math.hypot(dx,dz);
+            const band = Math.floor(heights[k]/6);
+            const edge = band !== Math.floor(hL/6) || band !== Math.floor(hU/6);
+            const light = Math.round(Math.min(.28,Math.max(-.32,(dx+dz)*.32))*9)/9;
+            const L = (1 + light + Math.min(.12,band*.018)) * (edge ? .79 : 1);
+            if (slope > .55) c = mix3(c,[142,126,112],Math.min(.84,(slope-.55)*1.4));
+            // 与游戏的岩层遮罩同源，西侧砂海与东侧冷灰岩分开上色。
+            const rock = rangeAt(x,z,1)/255, sand = rangeAt(x,z,2)/255;
+            if (rock > 0) c = mix3(c,[142,159,165],.91*rock);
+            if (sand > 0) c = mix3(c,[200,154,151],.9*sand);
+            const pathMix = slabs[k-y0*N] ? .67 : 0;
 
             /* ④ 森林覆盖：`forestWeight` 内（场地附近）不画树点，
                    真正的「林地」用密度场抖出来的一片深色来暗示；
@@ -226,6 +260,19 @@ export function paintRowsAt(
             const dark = fw > 0.02 ? 1 - 0.12 * (dens - 0.7) / 0.3 : 1;
 
             let r = c[0] * L * dark, g = c[1] * L * dark, b = c[2] * L * dark;
+            if (art) {
+                const red=art[inkOffset], green=art[inkOffset+1], blue=art[inkOffset+2];
+                // 陶红仅影响红草与林冠，随红色分量平滑衰减，保留明暗和细线。
+                const warm = Math.max(0, Math.min(1,(red-Math.max(green,blue))/80));
+                const muted = (red-green)*warm;
+                const waterInk = green > red+35 && blue > red+35;
+                const wrongBiome = (green > red+12 && southWeight(x,z)<.4)
+                    || (warm>.55 && southWeight(x,z)>.6);
+                const ink = waterInk || wrongBiome ? 0 : .89-.26*Math.max(rock,sand);
+                r += ink*(red-muted*.19-r);
+                g += ink*(green+muted*.30-g);
+                b += ink*(blue+muted*.24-b);
+            }
             if (pathMix > 0) {
                 r = r + (C_PATH[0] - r) * pathMix;
                 g = g + (C_PATH[1] - g) * pathMix;
@@ -253,22 +300,27 @@ export function bakeWorldMapAsync(
     canvas: HTMLCanvasElement,
     onProgress: (p: number) => void,
     onDone: () => void,
+    scale = 1,
+    art?: HTMLImageElement,
 ): () => void {
-    canvas.width = MAP_WIDTH;
-    canvas.height = MAP_HEIGHT;
+    const width = canvas.width = MAP_WIDTH*scale;
+    const height = canvas.height = MAP_HEIGHT*scale;
     const ctx = canvas.getContext('2d');
     if (!ctx) { onDone(); return () => { }; }
 
     const t0 = performance.now();
-    const heights = bakeHeights();
+    const step = MAP_M_PER_PX/scale;
+    const heights = bakeHeightsAt(width,MAP_WEST,WORLD_NORTH,step,height);
     const t1 = performance.now();
-    const img = ctx.createImageData(MAP_WIDTH, MAP_HEIGHT);
-    paintRows(heights, img, 0, MAP_HEIGHT);
+    const img = ctx.createImageData(width, height);
+    if (art) ctx.drawImage(art,0,0,width,height);
+    const ink = art ? ctx.getImageData(0,0,width,height).data : undefined;
+    paintRowsAt(width,heights,img,0,height,MAP_WEST,WORLD_NORTH,step,ink);
     ctx.putImageData(img, 0, 0);
     const t2 = performance.now();
 
     (window as any).__mapBakeMs = {
-        res: MAP_WIDTH, width: MAP_WIDTH, height: MAP_HEIGHT,
+        res: width, width, height,
         heights: +(t1 - t0).toFixed(1), paint: +(t2 - t1).toFixed(1), total: +(t2 - t0).toFixed(1),
     };
     onProgress(1);

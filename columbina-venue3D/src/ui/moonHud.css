@@ -1,0 +1,680 @@
+/* ═══════════════════════════════════════════════════════════════════════
+ * moonHud.css —— 月夜 HUD 主题（路线A-webgpu）
+ *
+ * 视觉语言：日系动画手绘月夜 —— 深靛蓝午夜半透底、银青冷光、香槟金细线与
+ * 玫瑰红点色。统一小地图外框/指南针、右上任务、互动提示、底部功能按钮、
+ * 对话与全局边角星月饰纹。
+ *
+ * 桌面大屏（≥1900px 宽且 ≥950px 高）通过 --hud-k 等比放大字与控件
+ * （2560×1440 为 1.25）；手机横屏由 mobile.css 的 .ui-compact 单独紧凑排布。
+ * 所有组件的交互语义、按钮、显示条件与文案都不在这里改，只改观感。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+:root {
+    --hud-k: 1;
+    --hud-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", SimSun, serif;
+    --hud-sans: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --hud-night: #080e1e;
+    --hud-panel-hi: rgba(18, 29, 56, 0.88);
+    --hud-panel-lo: rgba(7, 11, 24, 0.78);
+    --hud-line: rgba(150, 184, 232, 0.24);
+    --hud-line-soft: rgba(150, 184, 232, 0.14);
+    --hud-gold: #ecd8a8;
+    --hud-gold-soft: rgba(236, 216, 168, 0.42);
+    --hud-cyan: #bfe2ea;
+    --hud-rose: #e08aa2;
+    --hud-text: #eef4fb;
+    --hud-muted: #a8b8d2;
+}
+
+@media (min-width: 1900px) and (min-height: 950px) {
+    :root { --hud-k: 1.18; }
+}
+@media (min-width: 2300px) and (min-height: 1200px) {
+    :root { --hud-k: 1.25; }
+}
+
+/* ── 全局边角星月饰纹（HudOrnament.tsx）────────────────────────────── */
+.hud-corner {
+    position: absolute;
+    display: block;
+    width: 34px;
+    height: 34px;
+    color: var(--hud-gold);
+    opacity: 0.65;
+    pointer-events: none;
+}
+.hud-ornaments {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    overflow: hidden;
+    pointer-events: none;
+}
+.hud-ornament-corner {
+    width: 42px;
+    height: 42px;
+    opacity: 0.42;
+}
+.hud-ornament-crown {
+    position: absolute;
+    top: max(10px, env(safe-area-inset-top));
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transform: translateX(-50%);
+    color: rgba(236, 216, 168, 0.62);
+    opacity: 0.7;
+}
+.hud-ornament-moon { color: rgba(196, 224, 236, 0.82); }
+.hud-ornament-spark { color: rgba(236, 216, 168, 0.72); }
+
+/* ── 小地图（MiniMap.tsx）：圆盘 + 指南针外框 + 读数铭牌 ────────────── */
+.ui-minimap {
+    z-index: 5;
+    filter: drop-shadow(0 3px 10px rgba(2, 6, 16, 0.5));
+}
+.ui-minimap-wrap {
+    position: relative;
+    border-radius: 50%;
+}
+.ui-minimap-wrap::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 42%, rgba(30, 48, 84, 0.55) 0 60%, rgba(10, 16, 34, 0.42) 80%, transparent 94%);
+    pointer-events: none;
+}
+.ui-minimap canvas {
+    position: relative;
+    display: block;
+    border-radius: 0 0 10px 10px;
+}
+.minimap-ring {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    overflow: visible;
+    pointer-events: none;
+    filter: drop-shadow(0 0 4px rgba(160, 220, 235, 0.22));
+}
+
+/* ── 右上任务列表（QuestList.tsx）──────────────────────────────────── */
+.ui-quest {
+    position: fixed;
+    right: calc(12px * var(--hud-k));
+    top: calc(118px * var(--hud-k));
+    width: calc(272px * var(--hud-k));
+    pointer-events: none;
+    user-select: none;
+    z-index: 20;
+}
+.quest-card {
+    position: relative;
+    background: linear-gradient(158deg, var(--hud-panel-hi) 0%, rgba(10, 16, 34, 0.8) 55%, var(--hud-panel-lo) 100%);
+    -webkit-backdrop-filter: blur(10px) saturate(115%);
+    backdrop-filter: blur(10px) saturate(115%);
+    border: 1px solid var(--hud-line);
+    border-radius: calc(13px * var(--hud-k));
+    padding: calc(11px * var(--hud-k)) calc(13px * var(--hud-k)) calc(12px * var(--hud-k));
+    color: var(--hud-text);
+    font-family: var(--hud-sans);
+    font-size: calc(13.5px * var(--hud-k));
+    line-height: 1.55;
+    box-shadow:
+        0 calc(8px * var(--hud-k)) calc(28px * var(--hud-k)) rgba(2, 6, 16, 0.5),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.quest-card::before {
+    content: '';
+    position: absolute;
+    left: calc(14px * var(--hud-k));
+    right: calc(40px * var(--hud-k));
+    top: -1px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(236, 216, 168, 0.68), transparent);
+    pointer-events: none;
+}
+.quest-card::after {
+    content: '';
+    position: absolute;
+    right: 14px;
+    bottom: 11px;
+    width: 4px;
+    height: 4px;
+    transform: rotate(45deg);
+    background: rgba(224, 138, 162, 0.55);
+    box-shadow: 0 0 6px rgba(224, 138, 162, 0.35);
+    pointer-events: none;
+}
+.quest-head {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: calc(6px * var(--hud-k));
+    padding-bottom: calc(6px * var(--hud-k));
+    border-bottom: 1px solid var(--hud-line-soft);
+}
+.quest-mark {
+    width: 3px;
+    height: calc(15px * var(--hud-k));
+    border-radius: 2px;
+    background: linear-gradient(180deg, #f4e4ba, rgba(236, 216, 168, 0.32));
+    box-shadow: 0 0 8px rgba(236, 216, 168, 0.35);
+}
+.quest-crest {
+    flex: 0 0 auto;
+    width: calc(15px * var(--hud-k));
+    height: calc(15px * var(--hud-k));
+    color: var(--hud-gold);
+    opacity: 0.9;
+}
+.quest-title {
+    font-family: var(--hud-serif);
+    font-size: calc(16px * var(--hud-k));
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: #f2ecd9;
+}
+.quest-hint {
+    margin-left: auto;
+    font-size: calc(11.5px * var(--hud-k));
+    color: var(--hud-muted);
+    white-space: nowrap;
+}
+.quest-fold {
+    margin-left: auto;
+    color: var(--hud-muted);
+}
+.quest-scroll {
+    position: relative;
+    z-index: 1;
+    margin-top: calc(8px * var(--hud-k));
+    max-height: calc(100vh - 300px * var(--hud-k));
+    max-height: calc(100dvh - 300px * var(--hud-k));
+    overflow-y: auto;
+    overflow-x: hidden;
+    pointer-events: auto;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(236, 216, 168, 0.5) rgba(255, 255, 255, 0.05);
+}
+.quest-scroll::-webkit-scrollbar { width: 8px; }
+.quest-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 4px; }
+.quest-scroll::-webkit-scrollbar-thumb { background: rgba(236, 216, 168, 0.5); border-radius: 4px; }
+.quest-scroll::-webkit-scrollbar-thumb:hover { background: rgba(236, 216, 168, 0.8); }
+.quest-row {
+    margin-top: calc(6px * var(--hud-k));
+    padding: calc(6px * var(--hud-k)) calc(7px * var(--hud-k));
+    border-radius: calc(8px * var(--hud-k));
+    transition: background 0.14s linear, box-shadow 0.14s linear;
+}
+.quest-row-title {
+    flex: 1 1 auto;
+    font-weight: 600;
+}
+.quest-desc {
+    margin-top: calc(2px * var(--hud-k));
+    font-size: calc(12.5px * var(--hud-k));
+    line-height: 1.52;
+    color: var(--hud-muted);
+}
+.quest-badge {
+    flex: 0 0 auto;
+    font-size: calc(11.5px * var(--hud-k));
+    line-height: 1.5;
+    color: #f0dfb0;
+    background: rgba(236, 216, 168, 0.07);
+    border: 1px solid rgba(236, 216, 168, 0.32);
+    border-radius: calc(7px * var(--hud-k));
+    padding: 0 calc(7px * var(--hud-k));
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.quest-done {
+    margin-top: calc(10px * var(--hud-k));
+    padding-top: calc(8px * var(--hud-k));
+    border-top: 1px solid var(--hud-line-soft);
+}
+.quest-done-check {
+    flex: 0 0 auto;
+    color: var(--hud-gold);
+    font-size: calc(12.5px * var(--hud-k));
+}
+.quest-done-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-top: 4px;
+}
+.quest-done-title {
+    flex: 1 1 auto;
+    font-size: calc(12.5px * var(--hud-k));
+    color: #8f9bb4;
+    text-decoration: line-through;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.quest-done-progress {
+    flex: 0 0 auto;
+    font-size: calc(11.5px * var(--hud-k));
+    color: #8f9bb4;
+}
+.quest-walk {
+    margin-top: calc(3px * var(--hud-k));
+    font-size: calc(11.5px * var(--hud-k));
+    color: var(--hud-gold);
+}
+.quest-walk-fallback {
+    position: relative;
+    z-index: 1;
+    margin-top: calc(8px * var(--hud-k));
+    padding-top: calc(6px * var(--hud-k));
+    border-top: 1px solid var(--hud-line-soft);
+    font-size: calc(11.5px * var(--hud-k));
+    color: var(--hud-gold);
+}
+.quest-orn {
+    width: calc(28px * var(--hud-k));
+    height: calc(28px * var(--hud-k));
+    opacity: 0.5;
+    color: var(--hud-gold);
+}
+
+/* ── 互动提示（InteractHint.tsx）───────────────────────────────────── */
+.ui-hint {
+    position: fixed;
+    left: 50%;
+    bottom: calc(88px * var(--hud-k));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(6px * var(--hud-k));
+    padding: calc(10px * var(--hud-k)) calc(19px * var(--hud-k)) calc(11px * var(--hud-k));
+    border-radius: calc(14px * var(--hud-k));
+    background: linear-gradient(165deg, var(--hud-panel-hi), rgba(7, 12, 26, 0.8));
+    -webkit-backdrop-filter: blur(10px) saturate(115%);
+    backdrop-filter: blur(10px) saturate(115%);
+    border: 1px solid rgba(150, 184, 232, 0.26);
+    box-shadow:
+        0 calc(8px * var(--hud-k)) calc(24px * var(--hud-k)) rgba(2, 6, 16, 0.48),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    color: var(--hud-text);
+    transition: opacity 0.18s ease, transform 0.18s ease, visibility 0s linear 0.18s;
+    user-select: none;
+    z-index: 30;
+}
+.ui-hint::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 24%;
+    right: 24%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(236, 216, 168, 0.72), transparent);
+    pointer-events: none;
+}
+.ui-hint-title {
+    display: flex;
+    align-items: center;
+    gap: calc(6px * var(--hud-k));
+}
+.ui-hint-crest {
+    flex: 0 0 auto;
+    width: calc(15px * var(--hud-k));
+    height: calc(15px * var(--hud-k));
+    color: var(--hud-gold);
+    opacity: 0.85;
+}
+.ui-hint-label {
+    font-family: var(--hud-serif);
+    font-size: calc(16px * var(--hud-k));
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: #f5f2ea;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+    white-space: nowrap;
+}
+.ui-hint-row {
+    display: flex;
+    align-items: center;
+    gap: calc(8px * var(--hud-k));
+}
+.ui-hint-key {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(28px * var(--hud-k));
+    height: calc(28px * var(--hud-k));
+    border: 1px solid rgba(236, 216, 168, 0.72);
+    border-radius: calc(7px * var(--hud-k));
+    background: linear-gradient(180deg, rgba(42, 62, 104, 0.55), rgba(16, 26, 52, 0.68));
+    color: #f8f5ec;
+    font-family: var(--hud-sans);
+    font-size: calc(15px * var(--hud-k));
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.28), 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.ui-hint-sub {
+    font-size: calc(13.5px * var(--hud-k));
+    letter-spacing: 0.02em;
+    color: var(--hud-cyan);
+    white-space: nowrap;
+}
+
+/* ── 底部圆形功能按钮（PhotoBar / AudioButton / SideBar 共用）───────── */
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn {
+    position: relative;
+    box-sizing: border-box;
+    width: calc(44px * var(--hud-k));
+    height: calc(44px * var(--hud-k));
+    padding: 0;
+    border: 1px solid rgba(236, 216, 168, 0.36);
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 28%, rgba(42, 64, 108, 0.85), rgba(10, 17, 36, 0.86) 70%);
+    color: #eaf2fb;
+    box-shadow:
+        0 calc(4px * var(--hud-k)) calc(14px * var(--hud-k)) rgba(2, 6, 16, 0.48),
+        inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn:hover {
+    background: radial-gradient(circle at 35% 28%, rgba(62, 92, 146, 0.92), rgba(14, 24, 48, 0.92) 72%);
+    border-color: rgba(236, 216, 168, 0.7);
+    box-shadow:
+        0 calc(5px * var(--hud-k)) calc(18px * var(--hud-k)) rgba(2, 6, 16, 0.55),
+        0 0 calc(14px * var(--hud-k)) rgba(190, 226, 234, 0.18);
+}
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn:active { transform: scale(0.96); }
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn svg {
+    font-size: calc(25px * var(--hud-k));
+    color: inherit;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+}
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn::after {
+    content: '';
+    position: absolute;
+    inset: calc(3px * var(--hud-k));
+    border-radius: 50%;
+    border: 1px solid rgba(236, 216, 168, 0.16);
+    border-top-color: rgba(236, 216, 168, 0.42);
+    pointer-events: none;
+}
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn--test {
+    width: calc(38px * var(--hud-k));
+    height: calc(38px * var(--hud-k));
+    border-style: dashed;
+    border-color: rgba(170, 200, 230, 0.28);
+    background: rgba(10, 16, 32, 0.55);
+    color: #a9bacf;
+}
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn--test svg { font-size: calc(20px * var(--hud-k)); }
+:is(.ui-photobar, .ui-sidebar) .hud-round-btn--test::after { display: none; }
+
+/* ── 拍照 / 相册栏（PhotoBar.tsx）──────────────────────────────────── */
+.ui-photobar {
+    position: fixed;
+    right: calc(12px * var(--hud-k));
+    bottom: calc(14px * var(--hud-k));
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: calc(10px * var(--hud-k));
+    pointer-events: auto;
+    z-index: 55;
+}
+.photo-sep {
+    width: 1px;
+    align-self: stretch;
+    margin: calc(6px * var(--hud-k)) 2px;
+    background: linear-gradient(180deg, transparent, rgba(236, 216, 168, 0.4), transparent);
+}
+.photo-count {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #f3e3b8, #d9bf86);
+    color: #1b1608;
+    font-family: var(--hud-sans);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    border: 1px solid rgba(8, 12, 24, 0.5);
+    box-shadow: 0 0 8px rgba(236, 216, 168, 0.3);
+    pointer-events: none;
+}
+
+/* ── 背景音乐按钮（AudioButton.tsx）：挪到拍照栏正上方，与拍照钮对齐 ── */
+.ui-audio {
+    position: fixed;
+    right: calc(15px * var(--hud-k));
+    bottom: calc(66px * var(--hud-k));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(38px * var(--hud-k));
+    height: calc(38px * var(--hud-k));
+    padding: 0;
+    z-index: 20;
+    cursor: pointer;
+    pointer-events: auto;
+    border: 1px solid rgba(236, 216, 168, 0.4);
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 28%, rgba(38, 58, 100, 0.8), rgba(9, 15, 32, 0.86) 72%);
+    color: #f0ddb0;
+    box-shadow:
+        0 calc(3px * var(--hud-k)) calc(12px * var(--hud-k)) rgba(2, 6, 16, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease, background 0.18s ease;
+}
+.ui-audio svg {
+    width: calc(19px * var(--hud-k));
+    height: calc(19px * var(--hud-k));
+}
+.ui-audio:hover {
+    border-color: rgba(236, 216, 168, 0.72);
+    box-shadow:
+        0 calc(4px * var(--hud-k)) calc(14px * var(--hud-k)) rgba(2, 6, 16, 0.5),
+        0 0 calc(10px * var(--hud-k)) rgba(190, 226, 234, 0.2);
+}
+.ui-audio.is-off {
+    opacity: 0.58;
+    border-color: rgba(148, 180, 226, 0.28);
+}
+
+/* ── 对话框（DialogBox.tsx）────────────────────────────────────────── */
+.ui-dialog {
+    position: fixed;
+    left: 50%;
+    bottom: 6%;
+    width: min(84%, calc(1080px * var(--hud-k)));
+    transform: translateX(-50%);
+    pointer-events: auto;
+    user-select: none;
+    z-index: 40;
+}
+.dialog-card {
+    position: relative;
+    padding: calc(20px * var(--hud-k)) calc(24px * var(--hud-k)) calc(16px * var(--hud-k));
+    border-radius: calc(14px * var(--hud-k));
+    background: linear-gradient(166deg, rgba(18, 29, 56, 0.9), rgba(7, 11, 24, 0.84));
+    -webkit-backdrop-filter: blur(10px) saturate(115%);
+    backdrop-filter: blur(10px) saturate(115%);
+    border: 1px solid rgba(150, 184, 232, 0.28);
+    box-shadow:
+        0 calc(12px * var(--hud-k)) calc(40px * var(--hud-k)) rgba(2, 6, 16, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    cursor: pointer;
+    animation: dlgIn 0.26s ease-out both;
+}
+.dialog-card::before {
+    content: '';
+    position: absolute;
+    left: calc(26px * var(--hud-k));
+    right: calc(26px * var(--hud-k));
+    top: -1px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(236, 216, 168, 0.7), transparent);
+    pointer-events: none;
+}
+.dialog-orn {
+    width: calc(26px * var(--hud-k));
+    height: calc(26px * var(--hud-k));
+    opacity: 0.5;
+    color: var(--hud-gold);
+}
+.dialog-speaker {
+    position: absolute;
+    z-index: 1;
+    top: calc(-14px * var(--hud-k));
+    left: calc(20px * var(--hud-k));
+    display: flex;
+    align-items: center;
+    gap: calc(5px * var(--hud-k));
+    padding: calc(3px * var(--hud-k)) calc(13px * var(--hud-k));
+    border-radius: calc(9px * var(--hud-k));
+    background: linear-gradient(180deg, rgba(24, 36, 66, 0.97), rgba(12, 20, 42, 0.97));
+    border: 1px solid rgba(236, 216, 168, 0.4);
+    color: var(--hud-gold);
+    font-family: var(--hud-serif);
+    font-size: calc(14.5px * var(--hud-k));
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1.55;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
+    white-space: nowrap;
+}
+.dialog-speaker-mark {
+    flex: 0 0 auto;
+    width: calc(12px * var(--hud-k));
+    height: calc(12px * var(--hud-k));
+    color: var(--hud-cyan);
+}
+.dialog-line {
+    position: relative;
+    z-index: 1;
+    min-height: calc(72px * var(--hud-k));
+    font-family: var(--hud-sans);
+    font-size: calc(19px * var(--hud-k));
+    line-height: 1.85;
+    letter-spacing: 0.01em;
+    color: #f5f1e6;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+.dialog-next {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 6px;
+}
+.dialog-arrow {
+    color: var(--hud-gold);
+    font-size: calc(13px * var(--hud-k));
+    line-height: 1;
+    animation: dlgBlink 1.15s ease-in-out infinite;
+}
+.dialog-next-label {
+    font-size: calc(12.5px * var(--hud-k));
+    color: var(--hud-muted);
+}
+.dialog-page {
+    position: absolute;
+    z-index: 1;
+    right: calc(24px * var(--hud-k));
+    top: calc(14px * var(--hud-k));
+    font-size: calc(11.5px * var(--hud-k));
+    color: rgba(168, 184, 210, 0.78);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 右上工具按钮（SideBar.tsx，当前 UI.tsx 未挂载，保留同样式）────── */
+.ui-sidebar {
+    position: fixed;
+    top: 10px;
+    right: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: auto;
+    z-index: 50;
+}
+.ui-sidebar .hud-round-btn.quality-high svg {
+    color: var(--hud-cyan);
+    filter: drop-shadow(0 0 5px rgba(170, 225, 235, 0.5));
+}
+.ui-sidebar .hud-round-btn.quality-low svg {
+    color: rgba(210, 224, 244, 0.55);
+}
+
+/* ── 桌面矮窗兜底（如 844×390 鼠标窗口：高度≤520 且非触屏紧凑布局）────────
+ * 正常桌面（高 >520）与触屏 .ui-compact 都不受影响。
+ * 任务区贴顶（top 8px）、收窄卡宽，并只约束 .quest-scroll 的实际滚动高度：
+ * 卡片底边 = 8 + 约 49(标题/内边距) + (100dvh - 184) = 100dvh - 127，
+ * 始终高于音乐按钮顶边（距底 104）与底部 PhotoBar，留出约 23px 间隙。 */
+@media (max-height: 520px) {
+    html:not(.ui-compact) .ui-quest {
+        top: 8px;
+        right: 8px;
+        width: 232px;
+    }
+    html:not(.ui-compact) .ui-quest .quest-card {
+        padding: 8px 10px 9px;
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.45;
+    }
+    html:not(.ui-compact) .ui-quest .quest-head {
+        gap: 5px;
+        padding-bottom: 4px;
+    }
+    html:not(.ui-compact) .ui-quest .quest-title { font-size: 13.5px; }
+    html:not(.ui-compact) .ui-quest .quest-mark { height: 12px; }
+    html:not(.ui-compact) .ui-quest .quest-crest { width: 12px; height: 12px; }
+    html:not(.ui-compact) .ui-quest .quest-orn { display: none; }
+    html:not(.ui-compact) .ui-quest .quest-hint { font-size: 10.5px; }
+    html:not(.ui-compact) .ui-quest .quest-scroll {
+        margin-top: 5px;
+        padding-right: 3px;
+        max-height: calc(100vh - 184px);
+        max-height: calc(100dvh - 184px);
+    }
+    html:not(.ui-compact) .ui-quest .quest-row {
+        margin-top: 3px;
+        padding: 4px 5px;
+        border-radius: 6px;
+    }
+    html:not(.ui-compact) .ui-quest .quest-desc { font-size: 11px; line-height: 1.4; }
+    html:not(.ui-compact) .ui-quest .quest-badge {
+        font-size: 10px;
+        padding: 0 5px;
+        border-radius: 5px;
+    }
+    html:not(.ui-compact) .ui-quest .quest-done { margin-top: 6px; padding-top: 5px; }
+    html:not(.ui-compact) .ui-quest .quest-done-check,
+    html:not(.ui-compact) .ui-quest .quest-done-title,
+    html:not(.ui-compact) .ui-quest .quest-done-progress,
+    html:not(.ui-compact) .ui-quest .quest-walk,
+    html:not(.ui-compact) .ui-quest .quest-walk-fallback { font-size: 10.5px; }
+}

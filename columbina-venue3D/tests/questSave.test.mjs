@@ -21,14 +21,14 @@ const localStorage = {
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: localStorage });
 globalThis.window = { setTimeout, clearTimeout, location: { search: '' } };
 
-const { QUESTS } = await import('../src/core/game/copy.ts');
+const { QUESTS, LETTERS } = await import('../src/core/game/copy.ts');
 const questIds = QUESTS.map(({ id }) => id);
 const collectQuest = QUESTS.find(({ kind }) => kind !== 'talk');
 const savedPhoto = 'data:image/png;base64,SHOULD_NEVER_BE_SAVED';
 storage.set(SAVE_KEY, JSON.stringify({
-  version: 1,
+  version: 2,
   phase: 'quest',
-  lettersWritten: 11,
+  lettersWritten: 10,
   lettersReady: true,
   lettersSent: true,
   accepted: questIds,
@@ -51,7 +51,7 @@ const firstStore = firstModule.useGameStore2;
 
 test('reload resumes durable task progress but discards interrupted UI/transients', () => {
   const state = firstStore.getState();
-  assert.equal(state.lettersWritten, 11);
+  assert.equal(state.lettersWritten, 10);
   assert.equal(state.lettersReady, true);
   assert.equal(state.lettersSent, true);
   assert.deepEqual(state.accepted, questIds);
@@ -112,7 +112,7 @@ test('letter progress survives reload without resuming mid-letter animation', as
 test('quest, feast, cake and photo progress persist without photo originals; reset clears save', async () => {
   const store = firstStore;
   store.getState().reset();
-  for (let i = 0; i < 11; i++) store.getState().finishLetter();
+  for (let i = 0; i < LETTERS.length; i++) store.getState().finishLetter();
   store.getState().sendLetters();
 
   for (const quest of QUESTS) store.getState().acceptQuest(quest.id);
@@ -133,7 +133,7 @@ test('quest, feast, cake and photo progress persist without photo originals; res
 
   const savedText = localStorage.getItem(SAVE_KEY);
   const saved = JSON.parse(savedText);
-  assert.equal(saved.version, 1);
+  assert.equal(saved.version, 2);
   assert.equal(saved.phase, 'done');
   assert.equal(saved.lettersSent, true);
   assert.equal(saved.cakeCut, true);
@@ -164,4 +164,100 @@ test('旧页面在月台看女神对话不能回写旧档覆盖其他标签刚�
   second.getState().openDialog('卡侬',['一','二']);second.getState().nextDialogLine();second.getState().closeDialog();
   assert.equal(JSON.parse(localStorage.getItem(SAVE_KEY)).lettersWritten,1);
   firstStore.getState().reset();
+});
+
+test('旧版 v1 存档：邀请函下标回退一格，孤儿 q5/spring 进度被清除，新档 v2 不再迁移', async () => {
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 1, phase: 'quest', lettersWritten: 4, lettersReady: false, lettersSent: false,
+  }));
+  const four = await import('../src/core/game/questStore.ts?legacy-letter-4');
+  assert.equal(four.useGameStore2.getState().lettersWritten, 3);
+  assert.equal(four.useGameStore2.getState().lettersReady, false);
+  assert.equal(LETTERS[3].id, 'l_furina', '旧档写完前 4 封后下一封应是芙宁娜');
+
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 1, phase: 'quest', lettersWritten: 11, lettersReady: true, lettersSent: false,
+  }));
+  const eleven = await import('../src/core/game/questStore.ts?legacy-letters-11');
+  assert.equal(eleven.useGameStore2.getState().lettersWritten, LETTERS.length);
+  assert.equal(eleven.useGameStore2.getState().lettersReady, true);
+  assert.equal(eleven.useGameStore2.getState().phase, 'letter');
+
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 1, phase: 'quest', lettersWritten: 11, lettersReady: true, lettersSent: true,
+    accepted: ['q1', 'q5', 'q13'], delivered: ['q1'], collected: { q2: 2, q5: 1 },
+    picked: { 'spring:0': true, 'mushroom:0': true, 'rose:9': true },
+  }));
+  const orphan = await import('../src/core/game/questStore.ts?legacy-orphans');
+  const state = orphan.useGameStore2.getState();
+  assert.equal(state.lettersWritten, LETTERS.length);
+  assert.equal(state.lettersReady, true);
+  assert.deepEqual(state.accepted, ['q1', 'q13']);
+  assert.deepEqual(state.delivered, ['q1']);
+  assert.deepEqual(state.collected, { q2: 2 });
+  assert.deepEqual(state.picked, { 'mushroom:0': true });
+  assert.equal(state.phase, 'quest');
+
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 2, phase: 'letter', lettersWritten: 4, lettersReady: false, lettersSent: false,
+  }));
+  const current = await import('../src/core/game/questStore.ts?current-letter-4');
+  assert.equal(current.useGameStore2.getState().lettersWritten, 4);
+});
+
+test('旧档含 q5 的完成进度折算为 13 条有效委托，q5 交付与计入无效', async () => {
+  const allOld = Array.from({ length: 14 }, (_, i) => `q${i + 1}`);
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 1, phase: 'done', lettersWritten: 11, lettersReady: true, lettersSent: true,
+    accepted: allOld, delivered: allOld, collected: { q5: 1 }, picked: { 'spring:0': true },
+    cakeCut: true, photoSeen: true,
+  }));
+  const done = await import('../src/core/game/questStore.ts?legacy-done');
+  const finished = done.useGameStore2.getState();
+  assert.equal(finished.phase, 'done');
+  assert.deepEqual(finished.delivered, QUESTS.map((q) => q.id));
+  assert.equal(finished.delivered.length, 13);
+  assert.equal(finished.delivered.includes('q5'), false);
+  assert.deepEqual(finished.collected, {});
+  assert.deepEqual(finished.picked, {});
+
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    version: 1, phase: 'quest', lettersWritten: 11, lettersReady: true, lettersSent: true,
+    accepted: allOld, delivered: allOld.slice(0, 13), collected: {}, picked: {},
+  }));
+  const partial = await import('../src/core/game/questStore.ts?legacy-partial');
+  assert.equal(partial.useGameStore2.getState().phase, 'quest');
+  assert.equal(partial.useGameStore2.getState().delivered.length, 12);
+
+  firstStore.getState().reset();
+  for (let i = 0; i < LETTERS.length; i++) firstStore.getState().finishLetter();
+  firstStore.getState().sendLetters();
+  firstStore.getState().deliverQuest('q5');
+  assert.deepEqual(firstStore.getState().delivered, []);
+  for (const q of QUESTS) if (q.id !== 'q13') firstStore.getState().deliverQuest(q.id);
+  assert.equal(firstStore.getState().delivered.length, 12);
+  assert.equal(firstStore.getState().pendingFeast, false);
+  firstStore.getState().deliverQuest('q13');
+  assert.equal(firstStore.getState().pendingFeast, true);
+  assert.equal(JSON.parse(localStorage.getItem(SAVE_KEY)).version, 2);
+});
+
+test('任务列表计数按 10 封信 / 13 条委托派生，指引文案指向月牙石桌', () => {
+  const store = firstStore;
+  const { questLines } = firstModule;
+  store.getState().reset();
+  const line = (id) => questLines(store.getState()).find((l) => l.id === id);
+  assert.equal(line('q_letter').desc.includes('窗前'), false);
+  assert.equal(line('q_letter').desc.includes('月牙石桌'), true);
+  assert.equal(line('q_letter').progress, `邀请函 0/${LETTERS.length}`);
+  for (let i = 0; i < LETTERS.length; i++) store.getState().finishLetter();
+  assert.equal(LETTERS.length, 10);
+  assert.equal(line('q_letter').progress, `邀请函 ${LETTERS.length}/${LETTERS.length}`);
+  store.getState().sendLetters();
+  assert.equal(line('q_quests').progress, `0/${QUESTS.length}`);
+  assert.equal(QUESTS.length, 13);
+  for (const q of QUESTS) store.getState().deliverQuest(q.id);
+  assert.equal(line('q_quests').progress, `${QUESTS.length}/${QUESTS.length}`);
+  assert.equal(line('q_quests').done, true);
+  store.getState().reset();
 });

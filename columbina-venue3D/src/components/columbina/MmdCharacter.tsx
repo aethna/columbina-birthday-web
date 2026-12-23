@@ -77,13 +77,15 @@ import { input } from '../../core/input/controls';
 import { treeColliders } from '../../core/venueRing';
 import { treeColliderList } from '../../core/world/treeCollide';
 import { pushBanquet } from '../../core/world/banquetCollision';
+import { decorColliderCount, pushDecor } from '../../core/world/decorCollision';
+import { pushMoonBoat } from '../rail/crescentBoat';
 // ★★ 用户 m01242 任务2：**脚下地面高度**。她原来被钉死在 `CHAR_POS[1]` 这个常数上，
 //    走进月坑底部悬空、走上坑壁穿模、站在浅海里踩在水面上 —— 全是这一个根因。
 //    `worldHeightCPU` 与 GPU 的 `getWorldHeight()` 是同一套公式的两份实现，
 //    在月球/浅海区**逐位相等**（见 `core/worldRegions.ts` 文件头那段论证）。
 import { worldHeightCPU, CRATERS } from '../../core/worldRegions';
 import { tdiff, tdiffZ } from '../../core/worldWrap';
-import { DESK_XZ, DESK_YAW } from '../../core/game/layout';
+import { CAKE_XZ, DESK_XZ, DESK_YAW } from '../../core/game/layout';
 import { DESK_HALF_X, DESK_HALF_Z } from '../../core/world/keepOut';
 // ★ 用户 m02037 任务5：自动寻路的「外部期望方向」输入通道。
 //   `navStep()` 只算本帧该往哪走，位移仍由下面同一段碰撞/贴地/收尾逻辑执行；
@@ -95,6 +97,10 @@ import { navState, navStep, stopNav } from '../../core/game/autowalk';
    `waterSinkAt` —— 旧版是常量 `WATER_PACE`，踩到水线和走到齐小腿一样快，
    读作「水面没接住我」。两个函数都在 waterState 里，这里只读不算。 */
 import { inPond, pondDepthAt, setPlayerWaterState, waterPaceAt, waterSinkAt, waterYAt } from '../../core/world/waterState';
+import { applyCharacterRenderLayers, tagCharacterRenderLayers } from '../../core/characterRenderLayer';
+import { registerCharacterBrightnessLight } from '../../core/characterBrightness';
+import { installMoonRim, updateMoonRimWarm } from './moonRim';
+import { installCharacterShade } from './characterShade';
 import { createLocomotion, markTeleport, stepLocomotion } from '../../core/world/locomotion';
 // 世界时间 uniform（`?tfreeze=` 下被 WorldController 钉死成常数）。
 // 用它而不是 `state.clock.elapsedTime`：墙钟在每次截图里都不一样，
@@ -104,7 +110,7 @@ import { uTime } from '../../core/shaders/uniforms';
 import {
     createSecondaryMotion, updateSecondary, resetSecondary, auditColliders, auditClash, auditHairClash, auditRod,
     measureSleeve, auditSleeveClash, measureSleevePose,
-    type SecondaryRig,
+    type SecondaryRig, type SecondaryRideDrive,
 } from './secondaryMotion';
 // ★★ 用户 m00718 任务2：写信时要她「走到书桌前坐下 → 写完起身」。
 //    任务状态是唯一真值（`writingIndex >= 0` = 信纸正开着），所以得读它。
@@ -1088,6 +1094,10 @@ const collectArmAbd = (bs: THREE.Bone[] | undefined): { bones: THREE.Bone[]; sig
 const TREE_COL_ON = QNUM('treecol', 1)! > 0;
 /** 角色「体积」半径（米）。她肩宽约 0.36 m ⇒ 半径 0.18；裙摆外沿再多留一点。 */
 const CHAR_R = QNUM('charr', 0.30)!;
+/** 会场布景（宴会树/花器/拱脚、开场自然树干）的独立碰撞开关；缺省开。 */
+const DECOR_COL_ON = QNUM('decorcol', 1)! > 0;
+/** 复用的推出探针，避免每帧 new 对象。 */
+const _decorPush = { x: 0, y: 0, z: 0 };
 const TREE_COLS = TREE_COL_ON ? treeColliders() : [];
 /* ★★ 2026-10-23（用户反馈 3）：**森林**树干碰撞单独一个开关。
  *  为什么不能复用 `TREE_COLS`：那张表是会场环那 26 棵静态树，只会场有；
@@ -2419,6 +2429,12 @@ const gaitWRef = useRef(0);
     const lastPos = useRef(new THREE.Vector3());
     /** 这一帧的水平速度（米/秒），写进 `__mmd` 便于无头验证 */
     const vel = useRef({ x: 0, z: 0 });
+    /** 乘车时车体原点上一帧世界位置 + 上一帧脚底 y：用于算相对车体的风矢量和升降梯竖直补偿 */
+    const rideRef = useRef({ px: 0, pz: 0, hasCoach: false });
+    /** 游泳时隐藏的鞋子材质（按材质名「鞋」收集，见加载段） */
+    const shoeMats = useRef<any[]>([]);
+    /** 主角月光边缘句柄（发/主衣物 colorNode 包装；每帧写暖反光 uniform） */
+    const moonRimRef = useRef<ReturnType<typeof installMoonRim>>(null);
     /** `lastPos` 是否已经初始化（否则首帧会算出一个巨大的假速度） */
     const posInit = useRef(false);
     /** VMD 自己驱动的骨名（这些骨不能被次级运动覆写，否则腿会被拖慢） */
@@ -2558,6 +2574,7 @@ const gaitWRef = useRef(0);
     useEffect(() => {
         if (!MMD_ON) return;
         let dead = false;
+        let releaseBrightness: (() => void) | undefined;
         const log = (s: string) => console.log('[columbina] ' + s);
 
         (async () => {
@@ -2584,6 +2601,8 @@ const gaitWRef = useRef(0);
                 mmdLight.updateMatrixWorld(true);
                 mmdLight.target.updateMatrixWorld(true);
                 syncLight.current = { sun, light: mmdLight };
+                releaseBrightness = registerCharacterBrightnessLight(
+                    mmdLight, MMD_INT_OVERRIDE ?? 1.0, 'player');
                 log(`MMD 专用光 强度=${mmdLight.intensity}（?mmdint= 可覆盖）颜色=#${mmdLight.color.getHexString()}`);
 
                 // ① pipeline：内部会 await renderer.init() 并校验真 WebGPU 后端，
@@ -3335,6 +3354,13 @@ hairFloor: SEC_HAIR_FLOOR,
                 } else {
                     log('诊断 ?mask=1：眼罩保留');
                 }
+                // 游泳时脱鞋：收集名字带「鞋」的材质，帧循环按泳姿权重切换可见性。
+                {
+                    const mm: any = (model.mesh as any).material;
+                    const ms: any[] = Array.isArray(mm) ? mm : [mm];
+                    shoeMats.current = ms.filter((m) => /鞋/.test(m?.userData?.mmdMaterial?.name ?? ''));
+                    log(`鞋子材质：${shoeMats.current.length} 份（游泳时隐藏）`);
+                }
 
                 // ⑧ ?plain=1 / ?plaintex=<url> 诊断
                 if (PLAIN_MAT) {
@@ -3367,6 +3393,20 @@ hairFloor: SEC_HAIR_FLOOR,
 
 
                 if (dead) { pipeline.dispose(); return; }
+                // 人物渲染层级：头发永远在背部衣物之上（用户 任务7）。
+                tagCharacterRenderLayers(model.mesh);
+                applyCharacterRenderLayers(model.mesh);
+                // 月亮边缘：必须在 plain 诊断材质替换之后（无 mmdMaterial 的材质会被跳过）。
+                const moonRim = installMoonRim(model.mesh);
+                moonRimRef.current = moonRim;
+                log(`月光边缘：${moonRim
+                    ? `已包裹 ${moonRim.materials.length} 份（${moonRim.materials.map((m: any) => m.userData.mmdMaterial.name).join('/')}）`
+                    : '关（?mrim=0 或无可包裹材质）'}`);
+                // 角色色调：独立包装脸/皮肤（颜/肌…），不进 __moonRim；?mshade=0 独立回退。
+                const characterShade = installCharacterShade(model.mesh);
+                log(`角色色调：${characterShade
+                    ? `已包裹 ${characterShade.materials.length} 份（${characterShade.materials.map((m: any) => m.userData.mmdMaterial.name).join('/')}）`
+                    : '关（?mshade=0 或无可包裹材质）'}`);
                 groupRef.current?.add(model.root);
                 const disposeViewBounds = attachMmdViewBounds(scene, model.mesh, boneBounds);
                 const applyLocomotionPose = bindLocomotionPose(model.mesh.skeleton.bones);
@@ -3388,6 +3428,9 @@ hairFloor: SEC_HAIR_FLOOR,
                     attached: ok,
                     meshes: meshes.length,
                     bones: model.mesh?.skeleton?.bones?.length ?? -1,
+                    characterShade: characterShade
+                        ? characterShade.materials.map((m: any) => m.userData.mmdMaterial.name)
+                        : [],
                     rootY: model.root.position.y,
                     scale: model.root.scale.x,
                     model,
@@ -4389,6 +4432,8 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
 
         return () => {
             dead = true;
+            releaseBrightness?.();
+            moonRimRef.current = null;
             useGameStore.getState().setComponentReady('player', false);
             const l = live.current;
             live.current = null;
@@ -4490,11 +4535,19 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         const preZ = g ? g.position.z : 0;
         const motion = motionRef.current;
         const ride = g?.userData.riding as Trip | undefined;
+        // 游泳时脱鞋：按材质名「鞋」切换可见性（泳姿期间隐藏，上岸恢复）。
+        const swimmingNow = motion.swimWeight > 0.02;
+        for (const m of shoeMats.current) {
+            if (!!m.visible === swimmingNow) m.visible = !swimmingNow;
+        }
         const visiting = moon.phase === 'visit';
         // 帧间 XZ 被外部直接改写也算换位（如 PhotoBar 初始化）；包括不足一步的短距离。
         const teleport = !ride && (motion.pendingTeleport || (posInit.current &&
             (preX !== lastPos.current.x || preZ !== lastPos.current.z)));
         const quest = useGameStore2.getState();
+        if (moonRimRef.current && g) {
+            updateMoonRimWarm(moonRimRef.current, quest.phase, g.position.x, g.position.z, CAKE_XZ[0], CAKE_XZ[1]);
+        }
         const locked = !!ride || input.isLocked() || selectMoveFrozen(useGameStore.getState()) || quest.writingIndex >= 0
             || !!(quest.dialog || quest.photo || quest.albumOpen || quest.fade);
         const jumpEdge = input.consumeJumpPress();
@@ -4601,7 +4654,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             if (jump || !motion.canInteract) {
                 // 游泳和空中沿用相机相对的方向与转身，不排队补走陆地的最后半步。
                 landRef.current = landSpeed.current = prevSpeed.current = 0;
-                if (motion.mode === 'glide' && held && !keyDown) {
+                if (motion.mode === 'glide' && !keyDown) {
                     // 无方向输入时也缓缓前滑；仅有下降段，绝不补高度。
                     phys.current.speed = Math.max(1.15, phys.current.speed * Math.exp(-2 * d));
                     g.translateZ(phys.current.speed * d);
@@ -4691,7 +4744,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         //   ⚠️ 2026-10-09（m04735）：原来这里的门槛是 `TREE_COLS.length > 0`，
         //      而树只在**会场**有、飞船在**月球** ⇒ 若照抄，月球那侧的飞船碰撞
         //      会被整段静默跳过（和当年 `CHAR_POS[1]` 那个判据踩的是同一个坑）。
-        if (g && MOVE_ON && !visiting && !ride && !frozen && moving > 0 && (TREE_COLS.length > 0 || SHIP_COL_ON || DESK_COL_ON || FOREST_COL_ON)) {
+        if (g && MOVE_ON && !visiting && !ride && !frozen && moving > 0 && (TREE_COLS.length > 0 || SHIP_COL_ON || DESK_COL_ON || FOREST_COL_ON || (DECOR_COL_ON && decorColliderCount() > 0))) {
             const dx0 = g.position.x - preX;
             const dz0 = g.position.z - preZ;
             const nominal = Math.hypot(dx0, dz0);
@@ -4753,6 +4806,18 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
                         const dp = deskPush(cx, cz);
                         if (dp.hit) { cx = dp.x; cz = dp.z; pushed = true; }
                     }
+                    // 布景碰撞（宴会树/花器/拱脚、开场自然树干）：与桌面放在同一轮交替推出，
+                    // 左树与月牙桌排除区重叠时不会只被一边推来推去。
+                    if (DECOR_COL_ON) {
+                        _decorPush.x = cx;
+                        _decorPush.y = g.position.y;
+                        _decorPush.z = cz;
+                        if (pushDecor(_decorPush, CHAR_R)) {
+                            cx = _decorPush.x;
+                            cz = _decorPush.z;
+                            pushed = true;
+                        }
+                    }
                     if (!pushed) break;
                 }
                 if (cx !== g.position.x || cz !== g.position.z) {
@@ -4800,10 +4865,26 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
             const stepBefore = moving > 0 ? Math.hypot(g.position.x - preX, g.position.z - preZ) : 0;
             if (visiting) {
                 moon.constrain(g.position);
+                // 月台参观：月亮船本体是实体，不能穿进船里（任务8 / m01617）。
+                pushMoonBoat(g.position,{x:landing.x+moon.offset.x,y:landing.y,z:landing.z+moon.offset.z},moon.yaw);
                 deckY = landing.y;
             } else {
                 deckY = g.userData.railCollide?.(g.position, preX, preZ) ?? -Infinity;
-                if (isControlEnabled && !locked && !frozen && !HOLD) pushBanquet(g.position, CHAR_R);
+                if (isControlEnabled && !locked && !frozen && !HOLD) {
+                    pushBanquet(g.position, CHAR_R);
+                    if (DECOR_COL_ON && decorColliderCount() > 0) {
+                        // 站定/跳落时布景可能刚好出现；桌面与布景（尤其左树与月牙石桌）交替
+                        // 推出到两者之外，避免夹在重叠的排除区里抖动或卡住。
+                        for (let it = 0; it < 4; it++) {
+                            let moved = pushDecor(g.position, CHAR_R);
+                            if (DESK_COL_ON) {
+                                const dp = deskPush(g.position.x, g.position.z);
+                                if (dp.hit) { g.position.x = dp.x; g.position.z = dp.z; moved = true; }
+                            }
+                            if (!moved) break;
+                        }
+                    }
+                }
             }
             if (stepBefore > 1e-6) {
                 // 只有沿障碍物切线实际走出的距离才计入步态，正撞停下不能原地踏步。
@@ -4929,16 +5010,48 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // 水平速度（米/秒）：次级运动里「惯性甩尾」的输入。
         // 用**位置差分**而不是 `phys.speed` —— 后者是输入意图，
         // 而甩尾要对实际发生的位移负责（急停、转身、被推，都该甩）。
+        let rideDrive: SecondaryRideDrive | undefined;
         if (g) {
-            if (!posInit.current || teleport || ride) { lastPos.current.copy(g.position); posInit.current = true; }
+            const rr = rideRef.current;
+            const hadRide = rr.hasCoach;
+            // 乘车（含上下车升降）时仍按真实世界位移算速度 —— 供布料「carry」补偿用；
+            // 仅乘车开始的第一帧重置，避免起步瞬间的速度尖峰。
+            if (!posInit.current || teleport || (ride && !hadRide)) {
+                lastPos.current.copy(g.position); posInit.current = true;
+                vel.current.x = 0; vel.current.z = 0;
+            }
+            const prevY = lastPos.current.y;
             if (d > 1e-4) {
                 // 夹一下，防止传送/首帧算出离谱的速度
                 vel.current.x = THREE.MathUtils.clamp((g.position.x - lastPos.current.x) / d, -40, 40);
                 vel.current.z = THREE.MathUtils.clamp((g.position.z - lastPos.current.z) / d, -40, 40);
             }
             lastPos.current.copy(g.position);
+            if (ride && d > 1e-4) {
+                // 车体原点速度（列车行驶时 11.5 m/s；停靠/上下车时为 0）。
+                // 月亮船 / 三月女神的骑乘对象没有 coach 矩阵：退化为就地速度，
+                // 同样按走路风效上限处理，避免读 `undefined.elements` 中断整帧渲染。
+                const e = ride.coach?.elements;
+                let cvx = 0, cvz = 0;
+                if (e) {
+                    const cx = e[12], cz = e[14];
+                    if (hadRide) { cvx = (cx - rr.px) / d; cvz = (cz - rr.pz) / d; }
+                    rr.px = cx; rr.pz = cz; rr.hasCoach = true;
+                } else {
+                    rr.hasCoach = false;
+                }
+                rideDrive = {
+                    wvx: vel.current.x - cvx,
+                    wvz: vel.current.z - cvz,
+                    cap: WALK_SPEED,               // 风效上限 = 走路速度
+                    vy: (g.position.y - prevY) / d, // 升降梯竖直位移 → 粒子同移，不当风吹
+                };
+            } else if (!ride) {
+                rr.hasCoach = false;
+            }
         } else {
             vel.current.x = 0; vel.current.z = 0;
+            rideRef.current.hasCoach = false;
         }
         // 静态验收用：把速度直接钉死，于是「冻结时间 + 只改这一个参数」的
         // 两张图差异只可能来自次级运动（见文件头 `SECV_X` 的说明）。
@@ -5153,7 +5266,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // ⚠️ 用户 m08676 任务3(2) 之后这里加了 `!l.physics`：真物理的解算结果就写在
         //    这批骨上，再跑一遍一阶滞后等于把它**原样覆盖掉**（物理白算）。
         const specialPose = motion.airWeight > 0 || motion.swimWeight > 0 || motion.landingTime >= 0;
-        if (!l.physics && !secFrozen.current && !specialPose) updateSecondary(secRef.current, d, vel.current.x, vel.current.z);
+        if (!l.physics && !secFrozen.current && !specialPose) updateSecondary(secRef.current, d, vel.current.x, vel.current.z, rideDrive);
 
         // ════════════════════════════════════════════════════════════════════════
         // ★★ 站定姿势合成 + 接地补偿（用户 m11917 任务1）
@@ -5404,7 +5517,7 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // 只在混合期间延后次级物理，让布料、头发读到最终父骨；常规步态维持原顺序。
         if (specialPose) {
             l.applyLocomotionPose(motion);
-            if (!l.physics && !secFrozen.current) updateSecondary(secRef.current, d, vel.current.x, vel.current.z);
+            if (!l.physics && !secFrozen.current) updateSecondary(secRef.current, d, vel.current.x, vel.current.z, rideDrive);
         }
         if (ride?.seated) {
             ride.hipHeight = .806 * CHAR_H / 1.62;
@@ -5419,6 +5532,8 @@ hairFloorDeg: +(secRef.current.hairFloorDeg * 57.29578).toFixed(2),
         // 只做准备：光照 uniform 同步 + 稀疏 morph compute。
         // 真正的渲染交给 Effects 里的 PostProcessing。
         l.pipeline.prepareRender(scene);
+        // prepareRender 每帧会把 depthWrite 重置回默认值，必须在它之后重新关掉背衣的深度写入。
+        applyCharacterRenderLayers((l.model as any)?.mesh);
     }, -1);
 
     return <group ref={groupRef} visible={visible} />;

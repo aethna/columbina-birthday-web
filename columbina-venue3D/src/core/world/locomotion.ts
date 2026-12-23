@@ -5,7 +5,7 @@ export function createLocomotion() {
     return {
         mode: 'ground' as MotionMode, y: 0, vy: 0, groundY: 0, depth: 0, waterY: 0, speed: 0,
         contact: true, canInteract: true, swimWeight: 0, airWeight: 0, glideWeight: 0,
-        glideTime: 0, landingTime: -1,
+        glideTime: 0, landingTime: -1, glideOn: false,
         footprint: { x: 0, z: 0, strength: 0 },
         effort: 0, stroke: 0, teleport: false, pendingTeleport: false,
     };
@@ -48,22 +48,30 @@ export function stepLocomotion(s: Locomotion, f: MotionFrame): void {
     const deep = f.depth >= (s.mode === 'swim' && !f.teleport ? SWIM_EXIT : SWIM_ENTER);
     let airborne = !s.contact && !f.teleport;
     let sailDt = 0;
+    let jumped = false;
     if (!f.teleport && !airborne && !deep && f.pressed) {
         airborne = true;
+        jumped = true;
         s.vy = JUMP_SPEED;
         s.y = Math.max(f.groundY, f.walkY);
     }
+    // 风之翼：按一下跳起；空中再按一下空格展开/收起，滑翔姿态自己维持，不必一直按住。
+    // 起跳同一帧的那次按键只负责起跳，不切换风之翼；落地前可反复切换。
+    if (f.teleport) {
+        s.glideOn = false;
+    } else if (airborne && f.pressed && !jumped) {
+        s.glideOn = !s.glideOn;
+    }
     if (airborne) {
-        // 把恰好跨过最高点的帧拆开，低帧率下也不丢上升段；滑翔只能减缓下落。
-        const ballistic = f.held ? Math.min(dt, Math.max(0, s.vy / GRAVITY)) : dt;
-        s.y += ballistic * (s.vy - GRAVITY * ballistic / 2);
-        s.vy -= GRAVITY * ballistic;
-        if (ballistic < dt) {
+        if (s.glideOn) {
+            // 滑翔中：不再受重力加速，匀速缓降。
             s.mode = 'glide';
-            sailDt = dt - ballistic;
             s.vy = -GLIDE_SINK;
-            s.y += (dt - ballistic) * s.vy;
+            s.y += dt * s.vy;
+            sailDt = dt;
         } else {
+            s.y += dt * (s.vy - GRAVITY * dt / 2);
+            s.vy -= GRAVITY * dt;
             s.mode = s.vy > 0 ? 'jump' : 'fall';
         }
         if (s.y <= f.groundY || (s.vy <= 0 && s.y <= (deep ? f.waterY : f.walkY))) airborne = false;
@@ -77,6 +85,7 @@ export function stepLocomotion(s: Locomotion, f: MotionFrame): void {
     }
     if (!airborne) {
         s.glideTime = s.glideWeight = 0;
+        s.glideOn = false;
     } else if (sailDt > 0) {
         s.glideTime += sailDt;
         s.glideWeight = Math.min(1, s.glideWeight + sailDt / .26);
@@ -94,6 +103,7 @@ export function stepLocomotion(s: Locomotion, f: MotionFrame): void {
     if (f.teleport) {
         s.swimWeight = swim;
         s.airWeight = s.glideWeight = s.effort = s.stroke = 0;
+        s.glideOn = false;
     } else {
         s.swimWeight = blend(s.swimWeight, swim, dt);
         s.airWeight = blend(s.airWeight, airborne ? 1 : 0, dt);

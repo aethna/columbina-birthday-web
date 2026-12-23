@@ -7,7 +7,11 @@ import { markTeleport } from './locomotion';
 import { pondDepthAt, waterYAt } from './waterState';
 
 export const FLOOR=1.436, DOOR_Z=-4.89;
-export const LIFT_X=5.35;
+// 托盘半宽 0.73（coachView 的 1.46/2，单位同 coach 本地坐标）。站台外沿在站台本地 x=-6.6，
+// 中心经 SCALE 缩放后托盘内沿必须正好贴住 -6.6，不能再插进石台（5.35 时会重叠 0.13 m）。
+export const LIFT_X=5.445;
+// 托盘厚度（本地）：落地时顶面要比石砖高出一个托盘厚度，避免托盘整体埋进地面石砖。
+export const TRAY_THICKNESS=0.14;
 const CROSS_SECONDS=2.12;
 const ENGINE=COUPLING/SCALE, TAIL=-14.19;
 export const gangways=[{from:TAIL+6.49,to:-6.49},{from:6.49,to:ENGINE-8.327}];
@@ -75,7 +79,8 @@ export function createTrip(piers:Pier[]=[]){
     function landing(){
         exit.set(r.side*LIFT_X,FLOOR,DOOR_Z).applyMatrix4(r.coach);
         const top=exit.y;
-        exit.y=landingHeight(exit.x,exit.z);
+        // 落地时托盘顶面 = 石砖顶面 + 托盘厚度（+4mm 离缝），托盘只“踩”在石台上，不与其共面。
+        exit.y=landingHeight(exit.x,exit.z)+TRAY_THICKNESS*SCALE+.004;
         r.liftDrop=Math.max(0,top-exit.y);
         liftSeconds=1.05+r.liftDrop/14;
     }
@@ -136,6 +141,8 @@ export function createTrip(piers:Pier[]=[]){
             if(t<0&&approachAt){
                 const u=clock/approachSeconds;
                 approachAt.sample(g.position,u);
+                // 走到托盘前最后一段平滑抬到托盘顶面（否则跨上托盘会瞬跳一个托盘厚度）。
+                if(u>.86) g.position.y+=(exit.y-landingHeight(exit.x,exit.z))*Math.min(1,(u-.86)/.14);
                 approachAt.sample(tmp,Math.min(1,u+.01));
                 tmp.sub(g.position).transformDirection(inverseCoach);
                 yaw=Math.atan2(tmp.x,tmp.z);
@@ -239,7 +246,7 @@ export function createTrip(piers:Pier[]=[]){
             if(!approachAt)return false;
             approachSeconds=approachAt.distance/4.25;
             this.player=g;wasVisible=g.visible;
-            Object.assign(m,{mode:'ground',contact:true,swimWeight:0,airWeight:0,glideWeight:0,glideTime:0,landingTime:-1,depth:0,teleport:false,vy:0});
+            Object.assign(m,{mode:'ground',contact:true,swimWeight:0,airWeight:0,glideWeight:0,glideTime:0,landingTime:-1,glideOn:false,depth:0,teleport:false,vy:0});
             g.userData.riding=this;g.userData.locomotion.canInteract=false;
             this.phase='enter';this.menu=false;this.seated=0;this.yaw=0;this.walk=0;clock=0;
             passenger();return true;

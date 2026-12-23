@@ -38,11 +38,19 @@ export default function AudioButton() {
     });
 
     return (
-        <button type="button" aria-label="背景音乐" aria-pressed={isSoundOn} title="背景音乐 · B"
+        <button type="button" className={`ui-audio${isSoundOn ? '' : ' is-off'}`}
+            aria-label="背景音乐" aria-pressed={isSoundOn} title="背景音乐 · B"
             onClick={e=>{setIsSoundOn(!isSoundOn); e.currentTarget.blur();}}
-            style={{position:'fixed', bottom:10, right:10, width:36, height:36, zIndex:20,
-                cursor:'pointer',pointerEvents:'auto',border:'1px solid #ffefc58c',borderRadius:'50%',
-                background:'#1015269c',color:'#ffefc5',fontSize:20,opacity:isSoundOn?1:.6,
-                textDecoration:isSoundOn?'none':'line-through'}}>♫</button>
+        >
+            {/* 手绘感音符（细线 + 实心符头），静音时加一道斜线；外观统一在 moonHud.css 的 .ui-audio */}
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+                <path d="M9.4 16.6V5.8l8-1.6v10.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                <ellipse cx="7.2" cy="16.9" rx="2.3" ry="1.9" fill="currentColor" />
+                <ellipse cx="15.2" cy="15" rx="2.3" ry="1.9" fill="currentColor" />
+                {!isSoundOn && (
+                    <path d="M4.2 3.6l15.6 16.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                )}
+            </svg>
+        </button>
     );
 }

@@ -17,7 +17,10 @@ import { AlbumView } from "./AlbumView";
 import { Toast } from "./Toast";
 import { BlackFade } from "./BlackFade";
 import { TouchJoystick } from "../core/input/TouchJoystick";
+import { RotateHint } from "./RotateHint";
 import { input } from "../core/input/controls";
+import { HudOrnaments } from "./HudOrnament";
+import "./moonHud.css";
 
 export function UI() {
     const isMobile = useGameStore((state) => state.isMobile);
@@ -37,6 +40,8 @@ export function UI() {
             zIndex: 10 // Ensure UI is above Canvas
         }}>
             <LoadingScreen />
+            {/* 全局边角星月饰纹：纯装饰、pointer-events:none，位于所有 HUD 之下、画布之上 */}
+            <HudOrnaments />
 
             {/* ★ 左上角小地图 + 方向指示。**挂在最外层**（而不是 isControlEnabled 那一层）：
                 它跟 AudioButton/SideBar 不一样，不是「操作 UI」——玩家一进场景就该看见自己在哪。
@@ -82,6 +87,9 @@ export function UI() {
                 可以增加黑屏淡入淡出重新载入（配载入进度条）」）。
                 zIndex 最高（90），过渡期间吃点击防误操作。 */}
             <BlackFade />
+
+            {/* 任务11：触屏竖屏时的横屏提示浮层（Android 已自动锁定横屏时不出现） */}
+            <RotateHint />
 
             <div style={{
                 position: 'absolute',

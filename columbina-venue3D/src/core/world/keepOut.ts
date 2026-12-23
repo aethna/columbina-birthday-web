@@ -99,15 +99,15 @@ export const KEEP_OUT: KeepOutEllipse[] = [
     },
 ];
 
-/* ── ★★ 2026-10-20 task-10：四处采集点的「贴地浅水台」也要压草 ──────────────
+/* ── ★★ 2026-10-20 task-10：采集点的「贴地浅水台」也要压草 ──────────────────
  *
  * 用户 2026-10-20 截图反馈（`公用区\10月20日反馈.png`，缩略 `_logs/fb1.jpg`）：
  * 「草地上有一块扁平的浅灰多边形板，离远了看得见、走近就没了。」
  *
  * 实测定位（无头探针 + 出图，证据 `_logs/render/T10*.png`、`_logs/render_t10*.jsonl`）：
  *   · `collect_water_0`  `(-15.2, 4.9)`   ⌀3.13 m、台面高 0.24 m
- *   · `collect_spring_0` `( 36.5,-16.3)` ⌀3.53 m、含石台/芦苇总高 2.25 m
- *   两者都是 `CollectProps.tsx` 的 `buildSpring`/`buildWater` 造的**浅水石台**：
+ *   · `collect_fish_0` / `collect_lamp_0` 同为水环里的**浅水石台**，
+ *   都是 `CollectProps.tsx` 的 `addPond` 造的：
  *   泥底 `2c2119` + 水面 `5fa8d8`（opacity 0.66）+ 一圈灰石块 `8b8f96`
  *   + 14 棱裙边圆柱 ⇒ 从上往下看就是一块**浅灰多边形板**，边缘有一圈可见侧壁。
  *
@@ -115,14 +115,14 @@ export const KEEP_OUT: KeepOutEllipse[] = [
  * 从高处/远处越过草尖能看到台面；玩家走到跟前时视线贴着草尖，
  * 台子整块被草吞掉（实测 16 m / 5 m 高机位已经**完全看不见**，见 `T10f_pond16.png`）。
  *
- * 修法：给这四处各留一块半径 `POND_KEEP_R` 的短草区（`KEEP_H_MIN = 8%` 的矮草茬，
+ * 修法：给这三个水环任务点各留一块半径 `POND_KEEP_R` 的短草区（`KEEP_H_MIN = 8%` 的矮草茬，
  * 过渡带到 `1.45 × r ≈ 2.75 m`）。半径只比台子本身大 0.5 m ⇒ 既不会像蛋糕台那样
  * 连成一片「水泥地」，也保证台子在**任何距离**都是「草地上的一个水洼」。
- * ⚠️ 这四块是**追加槽位**（索引 4~7），不参与 `setKeepOutProps` 的阶段开关；
- *    加完后 `KEEP_OUT_MAX = 8` 刚好用满 —— 以后再加水台要先把这个常量调大。 */
+ * ⚠️ 这三块是**追加槽位**（索引 4~6），不参与 `setKeepOutProps` 的阶段开关；
+ *    已移除的涉水委托不再占槽位。 */
 const POND_KEEP_R = 1.9;
-const POND_IDS = ['water', 'spring', 'fish', 'lamp'] as const;
-/** `?pondkeep=0` 关掉这四块（A/B 对照：关掉即用户反馈时的旧样子）。 */
+const POND_IDS = ['water', 'fish', 'lamp'] as const;
+/** `?pondkeep=0` 关掉这三块（A/B 对照：关掉即用户反馈时的旧样子）。 */
 const POND_KEEP_ON = QNUM('pondkeep', 1)! > 0;
 if (POND_KEEP_ON) {
     for (const id of POND_IDS) {
@@ -149,7 +149,7 @@ if (POND_KEEP_ON) {
  * ⚠️ 半轴**不写死**：`WingShipApi.tsx` 量完真实 bbox 后调 `setShipKeepOut()`
  *    覆盖（参数是 `halfW`/`halfL`，来自 `s1.x/2`、`s1.z/2`）。这里的初值只是
  *    「量出来之前」的占位 —— 用当前船（`Ship01.glb`，16.51 × 26.00 m）的实测值。
- * ⚠️ 占 1 个槽位 ⇒ `KEEP_OUT_MAX` 从 8 抬到 9（`useGrassUniforms.ts` 的
+ * ⚠️ 占 1 个槽位 ⇒ 实占 8 槽，`KEEP_OUT_MAX` 保持 9 留 1 个空槽（`useGrassUniforms.ts` 的
  *    `KEEP_A/KEEP_B` 与 `grassCompute.ts` 的循环都按这个常量定长，会自动跟上）。
  * `?craterfloor=0`（A/B 回旧观感）时这一条也一起废掉 —— 旧观感里坑底根本没草。 */
 const SHIP_KEEP_SLOT = KEEP_OUT.length;
@@ -238,7 +238,8 @@ export function keepOutPropsOn(): boolean { return propsOn; }
 
 /**
  * GPU 侧固定槽位数。
- * 4 原有（月牙石桌 / 长桌 / 蛋糕台 / 信箱）+ 4 采集点水洼 + **1 飞船**（task-17）= 9。
+ * 4 原有（月牙石桌 / 长桌 / 蛋糕台 / 信箱）+ 3 采集点水洼 + **1 飞船**（task-17）= 8，
+ * 留 1 个空槽 ⇒ 9（空槽按 `KEEP_OUT_EMPTY` 填充，不影响避让）。
  * ⚠️ 这个常量同时决定 `useGrassUniforms.ts` 的 `KEEP_A/KEEP_B` 长度与
  *    `grassCompute.ts:59` 的循环上界 —— 加槽位只改这里，两处会自动跟上。
  */

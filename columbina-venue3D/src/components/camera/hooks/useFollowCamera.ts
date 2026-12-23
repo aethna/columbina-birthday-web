@@ -1,15 +1,32 @@
 // src/ui/components/hooks/useFollowCamera.ts
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { CameraControls } from '@react-three/drei';
 import { Group } from 'three';
 import { followTargetY, type Locomotion } from '../../../core/world/locomotion';
 import { useGameStore, CameraMode, selectFreezeLook } from '../../../core/store/gameStore';
 import { useGameStore2 } from '../../../core/game/questStore';
+import { clampFollowCamera } from '../groundClamp';
+import { CAKE_STAND_XZ } from '../../../core/game/layout';
+import { venueView, VENUE_DISTANCE } from '../venueView';
+import {
+  createFollowBlendState,
+  hardResetFollowBlend,
+  resetFollowBlendState,
+  stepFollowBlend,
+  type FollowBlendState,
+} from '../followBlend';
+import {
+  createRoamFollowState,
+  resetRoamFollowState,
+  stepRoamFollow,
+  VENUE_GLIDE_SECONDS,
+  VENUE_GLIDE_SMOOTH_TIME,
+} from '../cinematic';
 
 interface UseFollowCameraProps {
   characterRef: React.MutableRefObject<Group | null> | null;
-  openingLead: React.MutableRefObject<{ x: number; z: number }>;
+  openingLead: React.MutableRefObject<{ x: number; z: number; y: number }>;
   controlsRef: React.MutableRefObject<CameraControls | null>; 
   enabled: boolean;
   /**
@@ -86,7 +103,27 @@ export function useFollowCamera({
   enabled,
   freezeLook,
 }: UseFollowCameraProps) {
-  const { gl } = useThree();
+  const { gl, camera } = useThree();
+
+  /* 构图过渡状态（纯逻辑见 followBlend.ts）：
+     - 开场偏构图 lead 在首次走动后按真实 dt 秒平滑归零；
+     - 走近蛋糕台的首次宴会取景，正常步行交给 CameraControls.setLookAt(..., true)
+       自己平滑，出生/切阶段/传送/原本站在台前立刻到位；
+     - 离场时注视高度 1.12 → 1.00 按真实 dt 秒回落；
+     - 宴会站位构图只自动取一次，之后完全交给手动环绕/缩放，走远超过 REARM 才重新武装。 */
+  const blendRef = useRef<FollowBlendState>(createFollowBlendState());
+  const motionRef = useRef(createRoamFollowState());
+  /** 宴会 glide 的短暂阻尼窗口；结束后恢复 CameraControls 原有阻尼。 */
+  const venueGlideRef = useRef({ active: false, elapsed: 0, restoreSmoothTime: 0 });
+  useEffect(() => {
+    if (!enabled) {
+      resetFollowBlendState(blendRef.current);
+      resetRoamFollowState(motionRef.current);
+      venueGlideRef.current.active = false;
+      venueGlideRef.current.elapsed = 0;
+      venueGlideRef.current.restoreSmoothTime = 0;
+    }
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -94,7 +131,13 @@ export function useFollowCamera({
     const onMove = (e: MouseEvent) => {
       // 光标自由期间不吃 movementX/Y —— 否则鼠标一移画面就跟着疯转
       if (freezeLook) return;
-      if (e.movementX || e.movementY) openingLead.current.x = openingLead.current.z = 0;
+      if (e.movementX || e.movementY) openingLead.current.x = openingLead.current.z = openingLead.current.y = 0;
+      // 玩家一开始手动转镜头，就立刻退出宴会入场的短暂阻尼，不改手感。
+      if (venueGlideRef.current.active && controlsRef.current) {
+        controlsRef.current.smoothTime = venueGlideRef.current.restoreSmoothTime;
+        venueGlideRef.current.active = false;
+        venueGlideRef.current.elapsed = 0;
+      }
       controlsRef.current?.rotate(-e.movementX * 0.002, -e.movementY * 0.002, true);
     };
 
@@ -236,23 +279,114 @@ export function useFollowCamera({
     };
   }, [enabled, freezeLook, gl.domElement]);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     if (!enabled || !controlsRef.current || !characterRef?.current || characterRef.current.userData.riding) return;
     
     const { x, y, z } = characterRef.current.position;
     const s = characterRef.current.userData.locomotion as Locomotion | undefined;
-    const lead = openingLead.current;
+    const controls = controlsRef.current;
+    const blend = blendRef.current;
     const exit = characterRef.current.userData.railExitView;
     if (exit) {
       delete characterRef.current.userData.railExitView;
-      lead.x = lead.z = 0;
-      controlsRef.current.setLookAt(x + exit.x, y + exit.y, z + exit.z, x, followTargetY(s,y), z, false);
+      hardResetFollowBlend(blend, openingLead.current);
+      resetRoamFollowState(motionRef.current);
+      if (venueGlideRef.current.active) {
+        controls.smoothTime = venueGlideRef.current.restoreSmoothTime;
+        venueGlideRef.current.active = false;
+        venueGlideRef.current.elapsed = 0;
+      }
+      controls.setLookAt(x + exit.x, y + exit.y, z + exit.z, x, followTargetY(s,y), z, false);
       // drei already ran its -1 update. Commit this cut now, not on the next frame.
-      controlsRef.current.update(0);
+      controls.update(0);
       return;
     }
-    // 进场偏构图在首次移动后交回原跟随中心。传送瞬移锚点，不旋转镜头、不扫过整张地图。
-    if (s?.teleport || s?.contact === false || x !== 0 || z !== -10) lead.x = lead.z = 0;
-    controlsRef.current.moveTo(x + lead.x, followTargetY(s, y), z + lead.z, !s?.teleport);
+    /* 本帧规划（纯逻辑）：lead 释放进度、离场注视高度回落、宴会取景是 snap 还是 glide。
+       按 useFrame 传进来的真实 delta 秒推进，帧率无关。 */
+    const q = useGameStore2.getState();
+    const plan = stepFollowBlend(blend, {
+      dt: delta,
+      x,
+      z,
+      phase: q.phase,
+      standDx: x - CAKE_STAND_XZ[0],
+      standDz: z - CAKE_STAND_XZ[1],
+      teleport: !!s?.teleport,
+      airborne: s?.contact === false,
+      freezeLook,
+      openingLead: openingLead.current,
+    });
+    const venueGlide = venueGlideRef.current;
+    if (venueGlide.active) {
+      const dt = Number.isFinite(delta) ? Math.min(Math.max(delta, 0), 0.1) : 0;
+      venueGlide.elapsed += dt;
+      if (venueGlide.elapsed >= VENUE_GLIDE_SECONDS) {
+        controls.smoothTime = venueGlide.restoreSmoothTime;
+        venueGlide.active = false;
+        venueGlide.elapsed = 0;
+      }
+    }
+    /* 漫游前瞻只移动注视目标，不接管旋转/缩放。宴会入场 glide 的 0.9 s 内保留它，
+       抵消临时阻尼带来的目标滞后；glide 结束后/全屏界面期间平滑收回到 0，
+       让主位构图稳定在角色 + 蛋糕 + 后方装饰弧灯的既有 20° 侧后机位。 */
+    const venueGliding = plan.venue === 'glide' || venueGlide.active;
+    const motion = stepRoamFollow(motionRef.current, {
+      dt: delta,
+      x,
+      z,
+      teleport: !!s?.teleport,
+      hold: freezeLook || (blend.venueFramed.framed && !venueGliding),
+    });
+
+    /* 宴会相机构图（调研 inspect-angle0）：走近蛋糕台时把镜头放到角色左后方约 20°、
+       3.4 m、1.8 m，看向胸口上方，让蛋糕落在角色右侧、不被头饰压住。
+       只在 feast/done 且没有全屏界面（合影/对话/写信/相册/ALT）时触发一次；
+       不接管后续手动环绕与缩放，走远再回来才会重新取景。
+       - glide：正常步行走进来 → 交给 CameraControls 自己的 smoothTime 阻尼过渡，
+         前 0.9 s 临时用 0.16 s 阻尼让侧后转场更从容，鼠标手动转动会立刻恢复原阻尼；
+         不再 update(0) 硬切，下一帧的 update(delta) 会按真实时间推进。
+       - snap：出生 / 切阶段 / 传送 / 原本就在台前 → 立即到位并提交这一帧。 */
+    if (plan.venue === 'glide') {
+      const view = venueView(x, y, z);
+      if (!venueGlide.active) {
+        venueGlide.active = true;
+        venueGlide.elapsed = 0;
+        venueGlide.restoreSmoothTime = controls.smoothTime;
+        controls.smoothTime = Math.max(controls.smoothTime, VENUE_GLIDE_SMOOTH_TIME);
+      }
+      controls.setLookAt(view.x, view.y, view.z, view.lookX, view.lookY, view.lookZ, true);
+    } else if (plan.venue === 'snap') {
+      if (venueGlide.active) {
+        controls.smoothTime = venueGlide.restoreSmoothTime;
+        venueGlide.active = false;
+        venueGlide.elapsed = 0;
+      }
+      resetRoamFollowState(motionRef.current);
+      const view = venueView(x, y, z);
+      controls.setLookAt(view.x, view.y, view.z, view.lookX, view.lookY, view.lookZ, false);
+      // 同 railExitView：立即提交，避免 drei 的 -1 更新把这一帧的取景又拉回旧目标。
+      controls.update(0);
+      // 视角限制：取景落点同样不得钻到地面以下。
+      clampFollowCamera(controls, camera, view.lookX, view.lookY, view.lookZ);
+      return;
+    }
+
+    /* 取景后保持调研机位（高 1.8 m、看高 1.12 m）直到走远/离场；离场时 venueLook 按秒
+       从 0.12 回落到 0，注视高度平滑回到标准跟随的 y+1.0，不再跳变。
+       用户的手动环绕/缩放仍然照常生效（只是绕这个注视点转）。 */
+    // 用户拉近镜头时按实际轨道半径收一点前瞻，避免近景把角色推到画边。
+    const orbitDistance = controls.distance;
+    const motionLeadScale = Number.isFinite(orbitDistance)
+      ? Math.min(1, Math.max(0.4, orbitDistance / VENUE_DISTANCE))
+      : 1;
+    const motionLeadX = motion.leadX * motionLeadScale;
+    const motionLeadZ = motion.leadZ * motionLeadScale;
+    const targetX = x + plan.leadX + motionLeadX;
+    const targetZ = z + plan.leadZ + motionLeadZ;
+    const targetY = followTargetY(s, y) + plan.leadY + plan.venueLook;
+    // 传送瞬移锚点（enableTransition=false），不旋转镜头、不扫过整张地图；其余交给 controls 阻尼。
+    controls.moveTo(targetX, targetY, targetZ, !s?.teleport);
+    // 视角限制（用户任务6）：向下转镜头不得钻到地面以下，绕山时也不得钻进山体。
+    clampFollowCamera(controls, camera, targetX, targetY, targetZ);
   });
 }

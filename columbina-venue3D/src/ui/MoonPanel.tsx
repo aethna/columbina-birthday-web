@@ -15,7 +15,7 @@ export function MoonPanel() {
                 {returning ? '上船返回' : '上船'}
                 {wait > 0 && <span aria-live="polite">{wait} 秒</span>}
             </button>
-            <small>按住 Alt 点击</small>
+            <small>按 <kbd>F</kbd> 或点击按钮</small>
         </div>}
         <div ref={moonCurtain} style={{position:'fixed',inset:0,background:'#040512',opacity:0,pointerEvents:'none',zIndex:95}} />
     </>;

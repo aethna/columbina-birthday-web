@@ -24,6 +24,7 @@ import { QS, QNUM, QVEC } from '../core/utils/query';
 import DevStamp from '../components/DevStamp';
 import { worldHeightCPU } from '../core/worldRegions';
 import { moon } from '../core/world/moonPanel';
+import { compareCharacterRenderOrder } from '../core/characterRenderLayer';
 
 /** ★★ 开发版状态角标开关：缺省**关**（2026-10-24 用户 12 轮任务4「左下角提示框去掉」）。
  *  需要自查功能是否生效时用 `?stamp=1` 临时打开 —— 组件本身一行没删，
@@ -236,8 +237,8 @@ export default function App() {
                     renderer.setClearColor('#000000');
                     renderer.autoClear = true;
                     // renderer.inspector = new Inspector();
-                    renderer.setOpaqueSort((a, b) =>
-                        Number(a.object?.name==='terrain')-Number(b.object?.name==='terrain'));
+                    // 人物层级排序：头发永远在背部衣物之上（见 characterRenderLayer.ts）。
+                    renderer.setOpaqueSort(compareCharacterRenderOrder);
                     renderer.setTransparentSort(()=>0);
                     try {
                         await renderer.init();

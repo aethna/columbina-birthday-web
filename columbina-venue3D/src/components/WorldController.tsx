@@ -30,6 +30,9 @@ import { VenuePropsReal, REAL_ON } from './venue/VenuePropsReal';
 import { RegionProps } from './world/RegionProps';
 import { Forest, RailCanopy } from './world/Forest';
 import { Wildflowers } from './world/Wildflowers';
+import { MoonGarden } from './world/MoonGarden';
+/* ★ V03：会场环内的暖金飞萤/极少银蓝星尘（单次合批、TSL 风漂呼吸；`?firefly=0` 关）。 */
+import { MeadowLights } from './world/MeadowLights';
 /* ★ task-20：月坑浅水（`?craterwater=0` 关）。 */
 import { CraterWater } from './water/CraterWater';
 import { RailScene } from './rail/RailScene';
@@ -600,6 +603,20 @@ export function WorldController() {
                         {REAL_ON
                             ? <VenuePropsReal visible={enableEnv} />
                             : <VenueProps visible={enableEnv} />}
+                    </VisGate>
+                )}
+                {/* 月夜花园：开场左右上角的玫瑰/垂藤花枝与星灯，外加近景灌木。
+                    纯装饰、无碰撞；随会场一起在周界内平移并在远处停绘。 */}
+                {SKY_MODE !== 'fe' && venueActive && (
+                    <VisGate x={VENUE_GATE_X} z={VENUE_GATE_Z} enabled={enableEnv} radius={VENUE_VIEW}>
+                        <MoonGarden />
+                    </VisGate>
+                )}
+                {/* 草原夜色微粒（V03 空气流动/尺度感）：一个合批的点光，锚点固定在会场环内，
+                    随 VisGate 跨世界接缝并在超距停绘；无新灯、无后处理，`?firefly=0` 可 A/B。 */}
+                {SKY_MODE !== 'fe' && venueActive && (
+                    <VisGate x={VENUE_GATE_X} z={VENUE_GATE_Z} enabled={enableEnv} radius={VENUE_VIEW}>
+                        <MeadowLights visible={enableEnv} />
                     </VisGate>
                 )}
 

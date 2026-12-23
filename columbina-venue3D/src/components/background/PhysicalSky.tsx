@@ -42,7 +42,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Fn, float, vec4 } from 'three/tsl';
+import { Fn, cameraPosition, dot, float, mix, normalize, positionWorld, smoothstep, vec4 } from 'three/tsl';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { QNUM } from '../../core/utils/query';
 import { uSunDir, uStarIntensity } from '../../core/shaders/uniforms';
@@ -97,7 +97,16 @@ export function PhysicalSky({ visible = true }: { visible?: boolean }) {
            `opacityNode` 是 NodeMaterial 的独立槽，构造后替换是有效的 ——
            这和 `WaterMesh` 的 `opacityNode` 一样。 */
         mat.transparent = true;
-        mat.opacityNode = float(1).sub(uStarIntensity);
+        /* 白昼把穹顶做薄，透出 Background 的云层与天光：地平线附近保持原样，
+           仰角 0.05→0.16 柔和过渡到 0.32（约 68% 透出）；太阳盘附近平滑恢复原强度。
+           夜间仍由 (1 - uStarIntensity) 完全淡出，不改变夜晚/月球区行为。 */
+        mat.opacityNode = Fn(() => {
+            const dir = normalize(positionWorld.sub(cameraPosition));
+            const dayUp = smoothstep(float(0.05), float(0.16), dir.y);
+            const thin = mix(float(1), float(0.32), dayUp);
+            const sunKeep = smoothstep(float(0.9975), float(0.9997), dot(dir, uSunDir));
+            return mix(thin, float(1), sunKeep).mul(float(1).sub(uStarIntensity));
+        })();
 
         /* ⭐ **天空增益 —— 没有它整片天是死白的** ─────────────────────────────
            实测 `S1_venue_day.png`：草地与角色都正常，**天空却烧成一片白**，

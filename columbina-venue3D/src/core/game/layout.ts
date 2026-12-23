@@ -40,7 +40,7 @@
  *     **要么 r ≤ 23，要么 r ≥ 36**。
  *
  * ★ 2026-10-20 task-26（用户 m02547「水环不在坑里，水环在地面上，整个坑只有蓝色喇叭花和飞船」）：
- *   四个涉水采集点 `lamp` / `water` / `spring` / `fish` 放在**坑缘外的水环**里
+ *   涉水采集点 `lamp` / `water` / `fish` 放在**坑缘外的水环**里
  *   （圆心 `CRATERS[0] = (0,-196)`，`POND_R_IN 25.5 ~ POND_R_OUT 33`，取 r=29 居中）。
  *   极坐标原点用 `Polar.cx/cz` 指到坑心 ⇒ 它们的 `a/r` 是**坑外环**的方位角与半径，
  *   r≤23 / r≥36 那套「避开树环」的规则不适用（这里离会场 180 m 外，没有树）。
@@ -133,7 +133,7 @@ export const DESK_STAND_D = 1.15;
  * DESK_CHAIR_XZ / DESK_CHAIR_YAW` 四个导出，用来把椅子摆到「坐定后的骨盆位置」。
  * 坐姿机与椅子都已删除，这四个常量一并删掉 —— 留着只会让人以为椅子上还坐着人。 */
 /* ==================================================================
- * 二、NPC 站位（委托阶段：15 个 NPC 站姿撒满地图）
+ * 二、NPC 站位（委托阶段：14 个 NPC，13 个独立站位 + 与空同站的派蒙）
  * ================================================================== */
 
 /**
@@ -141,7 +141,7 @@ export const DESK_STAND_D = 1.15;
  * 派蒙不单列 —— 按用户要求「空和派蒙站在一起，视为一个 NPC」，她的台词并进 `aether`。
  */
 export const NPC_ORDER = [
-    'lauma', 'lyney', 'lynette', 'freminet', 'neuvillette', 'furina', 'ineffa',
+    'lauma', 'lyney', 'lynette', 'freminet', 'furina', 'ineffa',
     'lumine', 'aether', 'aino', 'naifuer', 'flins', 'sandrone', 'arlecchino',
 ] as const;
 
@@ -152,7 +152,6 @@ export const NPC_STAND_XZ: Readonly<Record<string, [number, number]>> = {
     lyney: [-224.15943634269902, 8.872522848870426],
     lynette: [72, 96],
     freminet: [-71.41578777687954, -226.50201059276515],
-    neuvillette: [-110.57679066707226, -176.44140514995286],
     furina: [137, 89],
     ineffa: [30.26158499088291, 109.25985752434251],
     lumine: [131.15888966133502, 7.713924400862129],
@@ -183,7 +182,7 @@ export function npcXZ(id: string): [number, number] {
  *   摊到大地图上还是中心一小坨。现在按**整张地图**重新排：
  *     · 主体分散到 **r 88 ~ 235 m**，方位角铺开，不再扎堆在某几个角；
  *     · `cake_slice` 仍在广场南侧（r 15）—— 剧情上它就是「先摆在广场的小桌」；
- *     · 4 个涉水点 `lamp`/`spring`/`fish`/`water` 仍在**月坑水环**（见文件头 task-26 注释），
+ *     · 涉水点 `lamp`/`fish`/`water` 仍在**月坑水环**（见文件头 task-26 注释），
  *       离场心 196 m，本来就是最远的一组；
  *     · `roadend`（荧「夜路的尽头」）放最外圈 **235 m**，字面意义的「尽头」；
  *     · 月球环形山在方位角 180°（圆心 (0,-196)）⇒ **a 150°~215° 且 r>120 的方位全部不用**。
@@ -200,8 +199,6 @@ export const POINT_SPOTS: Record<string, Polar[]> = {
     rose: [{ a: 40, r: 96 }, { a: 45, r: 116 }, { a: 50, r: 138 }],
     /* 菲米尼〈水下的灯〉—— 水下的一点光（月坑水环，离场心 196 m） */
     lamp: [{ a: 20, r: 29, cx: CRATER_XZ[0], cz: CRATER_XZ[1] }],
-    /* 那维莱特〈雨檐之下的一滴水〉—— 月泉（同上，水环） */
-    spring: [{ a: 200, r: 29, cx: CRATER_XZ[0], cz: CRATER_XZ[1] }],
     /* 芙宁娜〈导演的第一条指示：灯〉—— 月灵灯 ×3（委托 count=3） */
     lantern: [{ a: 128, r: 168 }, { a: 134, r: 188 }, { a: 140, r: 158 }],
     /* 伊涅芙〈清扫程序·会场版〉—— 散落的小物件 ×5（沿西南一路铺开，边走边捡） */
@@ -219,8 +216,15 @@ export const POINT_SPOTS: Record<string, Polar[]> = {
     water: [{ a: 110, r: 29, cx: CRATER_XZ[0], cz: CRATER_XZ[1] }],
     /* 菲林斯「采集野花」—— 花丛 */
     flower: [{ a: 316, r: 104 }],
-    /* 桑多涅「会发光的蘑菇」—— 西南林缘定点，保留原实例顺序与采集存档键。 */
-    mushroom: [{ a: 0, r: 0, cx: -87, cz: 96 }, { a: 0, r: 0, cx: -69, cz: 117 }],
+    /* 桑多涅「会发光的蘑菇」—— 整体移到她实际站位（NPC_STAND_XZ.sandrone）旁的
+     * 北侧空地，保留原实例顺序与采集存档键 `mushroom:0` / `mushroom:1`。
+     * 两点距桑多涅 7.5 m / 10.5 m（> NPC 判定 3.0 + 采集判定 2.6，不与对话争抢），
+     * 彼此相距 5.49 m（> 2 × 采集判定 2.6，互不重叠）；离最近的其它采集点
+     * litter:2 为 6.15 m，周边 21 m 内无树。 */
+    mushroom: [
+        { a: 205, r: 7.5, cx: NPC_STAND_XZ.sandrone[0], cz: NPC_STAND_XZ.sandrone[1] },
+        { a: 235, r: 10.5, cx: NPC_STAND_XZ.sandrone[0], cz: NPC_STAND_XZ.sandrone[1] },
+    ],
     /* 菈乌玛「拾取干柴」—— 干柴堆（会场内圈，守 r≤23） */
     firewood: [{ a: 6, r: 18 }],
 };
@@ -246,30 +250,20 @@ export function pointXZ1(id: string): [number, number] {
 export const BANQUET_XZ: [number, number] = [0, -6.61];
 
 /**
- * 哥伦比娅切蛋糕时站的**中央主位** —— 长桌 **+x 端**（`Banquet.seatSpots()` 特意不返回的那一席，
- * 见 §0.10.2）。
+ * 哥伦比娅切蛋糕时站的**中央主位** —— 圆桌主位（`BanquetContact.seatRingOrder()` 的环位 k=0，
+ * 在 `seatSpots()` 里固定为索引 14；索引 0..13 给 14 位 NPC）。
  *
  * ★ 用户 m02724 定的最终版（**以此为准**）：
  *   「所有 NPC 是坐姿，而唯独哥伦比娅本人**没有椅子**，是**站着**的，
  *     留出的是**中央主位**给哥伦比娅切蛋糕用。」
- * ⇒ 15 个 NPC 坐下（配 15 把椅子），哥伦比娅这一席**不摆椅子**、她**站着**切蛋糕。
- *   `Banquet.tsx` 的椅子循环必须**只遍历 `seatSpots()`（15 席）**，
+ * ⇒ 14 个 NPC 坐下（配 14 把椅子）；主位那一席**只摆空椅**，哥伦比娅**站着**切蛋糕。
+ *   `Banquet.tsx` 的椅子循环必须**只遍历 `seatSpots()`（15 席 = 14 位 NPC + 主位空椅）**，
  *   不要把 `SEAT_INFO().columbina` 也拼进去（那是 §0.10 那版的写法，已被这条推翻）。
  *
- * ★★ 2026-10-15 修正：这里原本写的是 `[3.39, -6.61]` —— **坐标轴写反了**。
- *
- * 长桌在 `BANQUET_YAW = 90°` 下，`toWorld(lx, lz)` 是
- *   `x = BANQUET_X + lx*cos90 + lz*sin90 = BANQUET_X + lz`
- *   `z = BANQUET_Z - lx*sin90 + lz*cos90 = BANQUET_Z - lx`
- * ⇒ **局部 `lx` 走的是世界 Z 轴**，不是世界 X。
- * 哥伦比娅的主位在局部 `lx = +(TABLE_LEN/2 + SEAT_D) = +3.39`、`lz = 0`（就是
- * `seatSpots()` 特意不返回的那一席），代进去：
- *   `x = 0 + 0 = 0`，`z = -6.61 - 3.39 = -10.0`
- * 恰好等于 `COLUMBINA_XZ = [0, -10]`（`NpcCrowd.tsx`）与 `?char=0,0,-10` 的旧缺省，
- * 也正好是桌沿 `z = -6.61 - 2.97 = -9.58` 往外 `SEAT_D = 0.42` m ⇒ **三点自洽**。
- *
- * 旧值 `[3.39, -6.61]` 把 `lx` 当成了世界 X，落点在长桌**东侧半腰**（离桌沿仅 0.44 m），
- * 既不是主位、也和「站在桌端切蛋糕」的画面完全不符。
+ * 主位 k=0 在桌心正 −z 侧（世界 `[0, BANQUET_Z - SEAT_R]`，缺省约 `[0, -9.43]`），
+ * `CAKE_STAND_XZ = [0, -10.0]` 在它外侧 `CAKE_GAP` 处，正对桌心切蛋糕。
+ * 旧值 `[3.39, -6.61]` 把长桌局部轴当成了世界 X，已废弃；改圆桌后主位索引仍是 14
+ * （见 `tests/banquet-seats.test.mjs`）。
  */
 export const CAKE_STAND_XZ: [number, number] = [0, -10.0];
 
@@ -292,6 +286,6 @@ export function guide(label: string, xz: [number, number]): GuideTarget {
     return { label, x: xz[0], z: xz[1] };
 }
 
-export const DESK_GUIDE = guide('书桌', DESK_XZ);
-export const MAILBOX_GUIDE = guide('信箱', MAILBOX_XZ);
+export const DESK_GUIDE = guide('月牙石桌', DESK_XZ);
+export const MAILBOX_GUIDE = guide('林间信箱', MAILBOX_XZ);
 export const CAKE_GUIDE = guide('生日蛋糕', CAKE_STAND_XZ);

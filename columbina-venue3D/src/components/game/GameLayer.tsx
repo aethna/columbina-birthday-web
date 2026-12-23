@@ -3,9 +3,9 @@
  *
  * ── 这个文件为什么存在 ───────────────────────────────────────────────
  * 用户 m02541 要的是一条完整的游戏线：
- *   ① 空世界 → 去书桌写 11 封邀请函（信纸逐行显示 + 收进信封 + 月亮火漆）
+ *   ① 空世界 → 去书桌写 10 封邀请函（信纸逐行显示 + 收进信封 + 月亮火漆）
  *   ② 去信箱寄出 → 14 个 NPC 站姿撒满地图，各发一个委托
- *   ③ 跑完 14 个委托（采集 13 个点位）→ 站姿 NPC 隐藏
+ *   ③ 跑完 13 个委托（采集 12 类点位）→ 站姿 NPC 隐藏
  *   ④ 会场中央刷新坐姿 NPC + 长桌 + 蛋糕 → 哥伦比娅站主位切蛋糕
  *   ⑤ 合影 → 收进相册 → 全部完成
  *
@@ -27,7 +27,7 @@
  * 所以按阶段**真的注销**：写邀请函阶段表里只有书桌 + 信箱。
  *
  * 同一个 VenueNpcCrowd 跨委托/宴会持有资源。内部按阶段重挂姿势、重新烘焙，
- * 坐姿保留腿链 IK；回到写信阶段才卸载整个会场群像。过渡不等待 15 人全部加载。
+ * 坐姿保留腿链 IK；回到写信阶段才卸载整个会场群像。过渡不等待 14 人全部加载。
  */
 
 import { useEffect, useMemo, useRef } from 'react';
@@ -44,8 +44,9 @@ import {
 } from '../../core/game/layout';
 import { LETTERS, NPCS, POINT_COPY, QUESTS, STAND_CHAT, FEAST_CHAT, FINAL_NOTE } from '../../core/game/copy';
 import {
-    useGameStore2, canDeliver, questOfNpc, type Phase,
+    useGameStore2, canDeliver, questOfNpc,
 } from '../../core/game/questStore';
+import { lastFeastLoadSnapshot } from '../../core/game/feastLoading';
 import {
     registerInteractable, updateNearest, clearNearest, startInteractKey, interactState,
 } from '../../core/game/interact';
@@ -64,6 +65,8 @@ import { DeskProps } from './DeskProps';
 import { CollectProps } from './CollectProps';
 import { VenueNpcCrowd, NPC_ROSTER, npcStandSpots, npcSeatSpots } from '../npc/NpcCrowd';
 import { Banquet } from '../venue/Banquet';
+import { FeastDecor } from '../venue/FeastDecor';
+import { FeastWarmup } from './FeastWarmup';
 import { setKeepOutProps } from '../../core/world/keepOut';
 import { syncKeepOutUniforms } from '../grass/hooks/useGrassUniforms';
 import { PhotoSnap } from './PhotoSnap';
@@ -84,7 +87,7 @@ const TOAST_SWITCH_MS = 4000;
 
 /** 同理，信箱前面站的位置。 */
 const MAILBOX_STAND_D = 1.15;
-/** 切蛋糕时站的位置（长桌 +x 端主位，见 `layout.CAKE_STAND_XZ` 的注释）。 */
+/** 切蛋糕时站的位置（圆桌主位外侧，见 `layout.CAKE_STAND_XZ` 的注释）。 */
 const CAKE_STAND_D = 0;
 /** 采集点道具在玩家「采完」后是否隐藏。缺省隐藏 —— 采过的东西还在原地会让人以为没生效。 */
 /** 采够的采集点**收起来**（否则地上还亮着一堆能看不能按的物件）。
@@ -169,20 +172,27 @@ export function GameLayer() {
     const photoOpen = useGameStore2((s) => s.photo !== null);
     /* 最后一个委托交付了、但交付台词还没播完（用户任务13）。 */
     const pendingFeast = useGameStore2((s) => s.pendingFeast);
+    /* V21：进宴会后的真实加载门（黑幕 + 输入锁 + FeastWarmup）。 */
+    /* 用可选读法：只读编排测试会喂精简 state，没有 feastLoad 时视为未加载。 */
+    const feastLoadActive = useGameStore2((s) => !!(s.feastLoad && s.feastLoad.active));
 
     /* ── 3D 侧的「现在该显示什么」──────────────────────────────────────
      * 全部由 `phase` 推出来，**不额外存一份 state** —— 两份状态一定会不同步。 */
 
     /** 书桌：从第一帧就在（任务① 的目标），一直到全部结束。 */
     const showDesk = true;
-    /** 信箱：写完 11 封之前不出现。用户要的是「先写信，再寄信」两步。 */
+    /** 信箱：写完 10 封之前不出现。用户要的是「先写信，再寄信」两步。 */
     const showMailbox = lettersReady || lettersSent;
     /** 采集点道具：委托阶段才出现（任务① 时地图上应该是空的）。 */
     const showPoints = phase === 'quest' || phase === 'feast' || phase === 'done';
     /** 站姿 NPC：**只有委托阶段**。交付完最后一个立刻隐藏。 */
     const showStandNpc = phase === 'quest';
-    /** 坐姿 NPC + 长桌 + 蛋糕：委托全交付之后。 */
+    /** 坐姿 NPC + 长桌 + 蛋糕 + FeastDecor：委托全部收尾（pendingFeast 兑现）之后。
+     *  桌椅/蛋糕/拱门/彩带/花架共用这一个 showFeast；prepareFeast 只允许隐藏预热。 */
     const showFeast = phase === 'feast' || phase === 'done';
+    /** 宴会布景提前准备：委托后段（已交 >= 8）起在空闲时构建并预编译，
+     *  切宴时只复用原组做显隐切换，不再当场建几何/编译材质。 */
+    const prepareFeast = phase === 'quest' && deliveredLen >= 8;
 
     /* ── 把「现在场上有谁、各自在哪」同步给大地图（第五十六轮 / 用户 m01561）──
      * 用户原话：「显示所有NPC位置（当NPC入场以后）」—— 阶段没到之前场上没人，
@@ -224,7 +234,8 @@ export function GameLayer() {
     useFrame(() => {
         const c = characterRef?.current;
         if (!c) return;
-        if (dialogOpen || photoOpen || writingIndex >= 0 || useGameStore2.getState().albumOpen || useGameStore2.getState().fade) {
+        if (dialogOpen || photoOpen || writingIndex >= 0 || feastLoadActive
+            || useGameStore2.getState().albumOpen || useGameStore2.getState().fade) {
             /* 对话/看合影时清掉目标 —— 否则「按 F 继续」和「按 F 打招呼」两条提示会同时出现。 */
             clearNearest();
             /* ★ 任务5：对话/合影弹出来时也停下自动寻路 —— 玩家已经到跟前了，
@@ -249,7 +260,7 @@ export function GameLayer() {
     useEffect(() => {
         let g: GuideTarget | null = null;
         if (!lettersSent) {
-            /* 任务①：11 封没写完 → 指书桌；写完了 → 指信箱。 */
+            /* 任务①：10 封没写完 → 指书桌；写完了 → 指信箱。 */
             g = lettersReady ? MAILBOX_GUIDE : DESK_GUIDE;
         } else if (phase === 'quest') {
             // 保留首个未交付委托的自动指引，按实际进度切换 NPC、尚未采集的实例、交差 NPC。
@@ -277,26 +288,37 @@ export function GameLayer() {
     }, [lettersSent]);
 
     /* ── 黑屏过渡：只在「大批刷新」时用（用户 m02762 授权）─────────────
-     * 两个触发点：① 站姿 NPC 出现（`quest` 开始）；② 坐姿 NPC 出现（`feast` 开始）。 */
+     * 只剩一个触发点：站姿 NPC 出现（`quest` 开始，邀请函寄出后）的 1.1 s 黑幕。
+     * 坐姿 NPC / 长桌 / 蛋糕的 `feast` 过渡不再走这里：V21 由 questStore 的
+     * `feastLoad` 门 + BlackFade 的 FeastLoading 分支接管，时长由真实加载/稳定帧决定，
+     * 不再用固定定时器假装加载完成。 */
     const fadeShown = useRef(phase);
     useEffect(() => {
         const was = fadeShown.current;
         fadeShown.current = phase;
-        if (phase === was || (phase !== 'quest' && phase !== 'feast')) return;
+        if (phase === was || phase !== 'quest') return;
         const st = useGameStore2.getState();
         st.setFade({
-            title: phase === 'quest' ? '朋友们来了' : '生日宴开始',
-            sub: phase === 'quest' ? '正在布置会场…' : '正在摆放长桌与蛋糕…',
+            title: '朋友们来了',
+            sub: '正在布置会场…',
         });
         const t = window.setTimeout(() => useGameStore2.getState().setFade(null), FADE_MS);
         return () => { window.clearTimeout(t); if (useGameStore2.getState().fade) st.setFade(null); };
     }, [phase]);
 
+    /* ── V21 宴会加载门：加载期清掉 F 互动目标并停自动寻路 ─────────────
+     * 黑幕已由 BlackFade/FeastLoading 与输入锁盖住；这里再保证 interactState
+     * 为空（updateNearest 的每帧门也读 feastLoadActive），按 F 不会误触切蛋糕/打招呼。 */
+    useEffect(() => {
+        if (!feastLoadActive) return;
+        clearNearest();
+        cancelNav();
+    }, [feastLoadActive]);
+
     /* ── 待切宴会：兜底兑现（用户任务13）────────────────────────────────
      * 正常路径已经由 `nextDialogLine`（对话读完最后一句）和 `closeDialog`
      * （跳过/关掉）兑现了，这里只兜住「最后一个委托是在没有对话的路径上交付的」
-     * 那种情况 —— 调试探针 `__game.deliverAll()`、任务14 的测试按钮、或将来新增
-     * 的批量完成。不兜的话 `pendingFeast` 会一直挂着，宴会永远不来。
+     * 那种情况。不兜的话 `pendingFeast` 会一直挂着，宴会永远不来。
      *
      * 为什么不会误触发：交付与 `openDialog` 在同一个事件回调里同步完成，
      * effect 要等 React 渲染完才跑，那时 `dialogOpen` 已经是 true。 */
@@ -317,7 +339,7 @@ export function GameLayer() {
             {/* 书桌 / 信箱（含脚下的发光标识） */}
             <DeskProps visible={showDesk} mailboxVisible={showMailbox} />
 
-            {/* 13 个采集点的道具 + 浅水坑。
+            {/* 12 类采集点的道具 + 浅水坑。
                 `picked` 的键是点位实例（`pointId:index`），与 `CollectProps` 内部
                 `built.insts` 的键（`POINT_SPOTS` 的 id）+ 索引正好对得上；
                 以前这里错传 `collected`（委托 id），导致「采过就收起来」恒不生效。 */}
@@ -332,6 +354,12 @@ export function GameLayer() {
 
             {/* 长桌 + 蛋糕（宴会阶段；缺省就在场，用 visible 控） */}
             <Banquet visible={showFeast} />
+            {/* 生日宴空间装饰（花架/灯串/吊星/花团/地毯/树；与宴会同生命周期，仅 feast/done 可见） */}
+            <FeastDecor visible={showFeast} prepare={prepareFeast} />
+            {/* V21 宴会加载门：黑幕下量真实挂载件数/真实渲染帧/GPU 提交/连续稳定帧，
+                预算进度并驱动 FeastLoading。返回 null；不改变上面任何组件的显隐时序，
+                早期阶段（letter/quest）不挂它、也不挂宴会装饰。 */}
+            {showFeast && <FeastWarmup />}
 
             {/* 采集点/书桌/信箱的「已采过就隐藏」由各自组件内部处理 */}
 
@@ -378,7 +406,7 @@ function GameInteract() {
         const st = () => useGameStore2.getState();
 
         /* ── 任务① 书桌：只在「还没开始写 / 正在写」时可互动 ────────────
-         * 11 封写完之后书桌仍然摆着（场景不该突然空一块），但不再可互动。 */
+         * 10 封写完之后书桌仍然摆着（场景不该突然空一块），但不再可互动。 */
         offs.push(registerInteractable({
             id: 'desk',
             label: POINT_COPY.desk.label,
@@ -407,7 +435,7 @@ function GameInteract() {
             },
         }));
 
-        /* ── 任务② 信箱：11 封写完才出现 ───────────────────────────── */
+        /* ── 任务② 信箱：10 封写完才出现 ───────────────────────────── */
         if (lettersReady && !lettersSent) {
             offs.push(registerInteractable({
                 id: 'mailbox',
@@ -437,7 +465,7 @@ function GameInteract() {
             }));
         }
 
-        /* ── 委托阶段：14 个 NPC（打招呼 / 接委托 / 交付）+ 13 个采集点 ── */
+        /* ── 委托阶段：14 个 NPC（打招呼 / 接委托 / 交付）+ 12 类采集点 ── */
         if (phase === 'quest') {
             for (const id of NPC_ORDER) {
                 const [x, z] = npcPos(id, false);
@@ -588,7 +616,7 @@ function talkToNpc(id: string): void {
      *   但那句「和 targetNpc 对话时直接交付」只在注释里，**没有任何代码实现**。
      *   后果：q1（阿蕾奇诺 → 找林尼说话）永远进不了下面的分支②，
      *   只会掉进分支③一直显示「还没见到人？」，`delivered` 卡在 13，
-     *   `deliverQuest` 里「14 个全完成 → phase='feast'」永不触发 ⇒ **整个流程死锁**。
+     *   `deliverQuest` 里「13 个全完成 → phase='feast'」永不触发 ⇒ **整个流程死锁**。
      *
      * 位置放在「接取自己的委托」**之前**：林尼身上有 q2，玩家为了 q1 来找他时
      * 应该先结算 q1 的交付台词，而不是被 q2 的接取词抢走。
@@ -661,6 +689,10 @@ function collectAt(questId: string, spotKey: string, need: number): void {
 
     if (got >= need) {
         s.showToast(ok, `「${q?.title ?? ''}」可以回去交付了`);
+    } else if (pointId === 'mushroom') {
+        /* 两株蘑菇一株只算一朵：首株若照念「你采下两朵。」会与 1/2 矛盾。
+           保留描述首句并补上「你采下一朵。」；第二株仍走上面的原两朵完成提示。 */
+        s.showToast(`${ok.split('\n')[0]}你采下一朵。`, `${got}/${need}`);
     } else {
         s.showToast(ok, `${got}/${need}`);
     }
@@ -707,6 +739,16 @@ if (typeof window !== 'undefined') {
         /* 「最后一个委托已交付、等对话播完再切宴会」（用户任务13）。
            验收脚本靠它判断交付后是「先看对话」还是「已经切场景」了。 */
         pendingFeast: () => useGameStore2.getState().pendingFeast,
+        /* V21：宴会加载门 + 最近一次真实加载快照（只读）。验收可读
+           active/progress/ready/degraded/reason 与 milestones/counts/帧数/GPU 状态。
+           不提供任何改阶段/改进度的写入口。 */
+        feastLoad: () => {
+            const gate = lastFeastLoadSnapshot();
+            return {
+                ...useGameStore2.getState().feastLoad,
+                gate: gate ? { ...gate } : null,
+            };
+        },
         /* 当前最近的可互动对象 —— 用来验证「人走到哪、提示就指到哪」。 */
         nearest: () => ({ id: interactState.id, label: interactState.label, hint: interactState.hint }),
         /* ── 端到端脚本要用的「坐标真值」出口 ─────────────────────────
@@ -722,7 +764,7 @@ if (typeof window !== 'undefined') {
         })),
         pointXZ: (id: string) => pointXZ(id),
         /* 某个采集点的**每个实例**是否已被取走（按 `pointId:index` 逐条读）。
-           任务15 的「完成当前任务」必须把地上道具一起收掉 —— 只看 `delivered`
+           脚本要看「这一株被采走后地上是否收起」，只看 `delivered`
            个数证不了这件事，脚本要能看到 `[true,true,true]`。 */
         pickedAt: (id: string) => {
             const p = useGameStore2.getState().picked;
@@ -769,27 +811,6 @@ if (typeof window !== 'undefined') {
             const c = useGameStore.getState().characterRef?.current;
             return c ? [c.position.x, c.position.y, c.position.z, c.rotation.y] : null;
         },
-        /* 直接驱动状态机（跳过 F 键），用来快速跳到某个阶段出图。 */
-        setPhase: (p: Phase) => useGameStore2.getState().setPhase(p),
-        writeAll: () => {
-            const st = useGameStore2.getState();
-            for (let i = 0; i < LETTERS.length; i++) st.finishLetter();
-            useGameStore2.getState().setLettersReady();
-        },
-        sendAll: () => useGameStore2.getState().sendLetters(),
-        acceptAll: () => {
-            const st = useGameStore2.getState();
-            for (const q of QUESTS) st.acceptQuest(q.id);
-        },
-        deliverAll: () => {
-            const st = useGameStore2.getState();
-            for (const q of QUESTS) st.deliverQuest(q.id);
-        },
-        /* 只交付指定的一条 —— 验收「最后一个委托」要先凑到 13/14（用户任务13/14）。 */
-        deliverOne: (id: string) => useGameStore2.getState().deliverQuest(id),
-        /* 只接取指定的一条 —— 验收任务15「完成当前任务只碰已接取的」必须有办法
-         * 造出「只接了 2 条」的中间态（`acceptAll()` 一接就是 14 条，证不了这件事）。 */
-        acceptOne: (id: string) => useGameStore2.getState().acceptQuest(id),
         /* ── 任务5 自动寻路的探针 ────────────────────────────────────────
          * `nav()`：当前状态快照。验收要的「起点 → 终点 + 用了多少秒」全在这里，
          *           `fromX/fromZ` 是点下去那一刻的坐标，`walkSec` 是真实行走耗时。
@@ -820,7 +841,6 @@ if (typeof window !== 'undefined') {
             return { step: r, nav: { active: navActiveId(), detours: navState.detours, blockedMs: navState.blockedMs, detourMs: Math.round(navState.detourMs), lastResult: navState.lastResult } };
         },
         navTo: (id: string) => toggleAutowalk(id),
-        cutCake: () => useGameStore2.getState().cutCake(),
         closePhoto: () => useGameStore2.getState().closePhoto(),
         /* 相机模式：出图时经常要在 Follow / FPV / Detached 之间切。 */
         cam: (m: CameraMode) => useGameStore.getState().setCameraMode?.(m),

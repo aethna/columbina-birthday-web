@@ -29,7 +29,7 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
   const freezeLook = useGameStore(selectFreezeLook);
 
   const controlsRef = useRef<CameraControls>(null);
-  const openingLead = useRef({ x: 0, z: 0 });
+  const openingLead = useRef({ x: 0, z: 0, y: 0 });
   const camera = useThree((s) => s.camera);
 
   useFPVCamera({
@@ -59,10 +59,12 @@ export function CameraViewControl({ boneName = '頭' }: Props) {
       pos.set(charPos.x + view.x, charPos.y + view.y, charPos.z + view.z);
       openingLead.current.x = view.leadX;
       openingLead.current.z = view.leadZ;
+      openingLead.current.y = view.lookY;
       lookAt.x += view.leadX;
+      lookAt.y += view.lookY;
       lookAt.z += view.leadZ;
     } else {
-      openingLead.current.x = openingLead.current.z = 0;
+      openingLead.current.x = openingLead.current.z = openingLead.current.y = 0;
     }
 
     const originalThreshold = controlsRef.current.restThreshold;

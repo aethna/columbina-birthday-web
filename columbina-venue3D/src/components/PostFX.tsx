@@ -53,12 +53,16 @@ import { moon, MOON_LAYER } from '../core/world/moonPanel';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { radialBlur } from 'three/addons/tsl/display/radialBlur.js';
 import { QNUM } from '../core/utils/query';
-import { uSunColor, uSunDir } from '../core/shaders/uniforms';
+import { uSunColor, uSunDir, uSkyBlend, uVacuumNight } from '../core/shaders/uniforms';
 import { stableBloom } from './StableBloom';
 import { qualityProfile, samplePlan } from '../core/quality';
+import { runPrimeApproach } from './npc/primeApproach';
+import { artGrade, artNightWeight } from './artGrade';
 
 /** `?pp=0` 整个后处理退化成直出（A/B 对照 + 出问题时的保命开关） */
 const PP_ON = QNUM('pp', 1)! > 0;
+/** `?asyncnpc=0` 关闭走近零图元 NPC 的异步预编译，退回原同步渲染。 */
+const ASYNC_NPC = QNUM('asyncnpc', 1) > 0;
 /** `?bloom=0` 只留 ACES，不加辉光 */
 const BLOOM_SCALE = Math.min(1, Math.max(.25, QNUM('bloomscale', qualityProfile.bloomScale || .5)));
 const BLOOM_ON = QNUM('bloom', qualityProfile.bloomScale)! > 0 && QNUM('bloomstr', .45) > 0;
@@ -95,6 +99,10 @@ const BLOOM_THRESHOLD = QNUM('bloomth', 1.15)!;
 const BLOOM_SMOOTH_WIDTH = QNUM('bloomsw', 0.10)!;
 /** ACES 的曝光。官方示例用 `Math.pow(value, 4.0)` 做滑杆，这里直接给线性值 */
 const EXPOSURE = QNUM('exposure', 1.0)!;
+/** `?artgrade=0` 关掉月夜美术调色（A/B 对照）。白天 / 太空 / 过场本身权重为 0。 */
+const ART_GRADE_ON = QNUM('artgrade', 1)! > 0;
+/** `?airhaze=0` 关掉夜景远景深度空气色（低档默认关，省一次深度采样）。 */
+const ART_HAZE_ON = ART_GRADE_ON && QNUM('airhaze', 1)! > 0 && qualityProfile.tier !== 'low';
 
 /* ── 丁达尔光 ───────────────────────────────────────────────────────── */
 /** `?rays=0` 关掉光柱 */
@@ -132,9 +140,11 @@ export function PostFX() {
     const raysCenter = useMemo(() => uniform(new THREE.Vector2(0.5, 0.5)), []);
     /** 光柱总权重：太阳在地平线上 × 在画面里 × 白天 */
     const raysWeight = useMemo(() => uniform(0), []);
+    /** 美术调色开关：只在常规夜景帧（moon.dark === 0）为 1，月夜过场 / MOON_LAYER 帧为 0 */
+    const gradeActive = useMemo(() => uniform(0), []);
 
     const pp = useMemo(() => {
-        if (!PP_ON || (!RAYS_ON && !BLOOM_ON)) return null;
+        if (!PP_ON || (!RAYS_ON && !BLOOM_ON && !ART_GRADE_ON)) return null;
         try {
             const pipeline: any = new (THREE as any).PostProcessing(gl);
             const scenePass: any = (pass as any)(scene, camera, { samples:samplePlan(qualityProfile, QNUM).scene });
@@ -186,13 +196,20 @@ export function PostFX() {
                     return base.add(contribution);
                 })();
             }
+            if (ART_GRADE_ON) {
+                /* 月夜调色：同一 output 节点内联（不新增 pass / RTT），白昼和真空权重为 0。 */
+                const viewDist = ART_HAZE_ON ? (scenePass.getViewZNode() as any).negate() : null;
+                const linearDepth = ART_HAZE_ON ? scenePass.getLinearDepthNode() : null;
+                const nightW = artNightWeight(uSkyBlend, uVacuumNight, gradeActive);
+                out = artGrade((out as any).rgb, nightW, viewDist, linearDepth);
+            }
             pipeline.outputNode = out;
             return { pipeline, raysInput, bloomPass, scenePass };
         } catch (e) {
             console.warn('[postfx] 后处理建图失败，退回直出（不会黑屏）：', e);
             return null;
         }
-    }, [gl, scene, camera, raysCenter, raysWeight]);
+    }, [gl, scene, camera, raysCenter, raysWeight, gradeActive]);
 
     const activePipeline = useRef<typeof pp>(null);
     // The second pass is only drawn during the two five-second fades. The
@@ -267,6 +284,7 @@ export function PostFX() {
             (window as any).__rays = { x: +sx.toFixed(4), y: +sy.toFixed(4), w: +raysWeight.value.toFixed(4), z: +probe.z.toFixed(3) };
         }
         const dark=moon.dark;
+        if (ART_GRADE_ON) gradeActive.value = dark === 0 ? 1 : 0;
         if (dark>0 && dark<1) {
             crossing.weight.value=dark;
             crossing.pipeline.render();
@@ -281,7 +299,9 @@ export function PostFX() {
                     pp.raysInput.autoUpdate = raysVisible;
                     pp.raysInput.textureNeedsUpdate = raysVisible;
                 }
-                pp.pipeline.render();
+                // 仅常规非月球主 pass：围绕这次 pp.pipeline.render() 临时挂钩。
+                if (dark === 0) runPrimeApproach(gl, scene, () => pp.pipeline.render(), ASYNC_NPC);
+                else pp.pipeline.render();
             } else gl.render(scene, camera);
         } finally { camera.layers.mask=mask; }
     }, 1);

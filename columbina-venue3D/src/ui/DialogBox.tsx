@@ -20,9 +20,10 @@
  * 而对话框翻页正是他明确列出的例外之一（「按鼠标/F键翻下一页」）。
  * 所以 `onClick` / `onWheel` 保留，其余三个 UI 组件一律不挂鼠标事件。
  */
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useRef } from 'react';
 import { NPCS } from '../core/game/copy';
 import { useGameStore2 } from '../core/game/questStore';
+import { CornerFiligree, MoonCrest } from './HudOrnament';
 
 /**
  * npc id → 中文名。模块级建一次：对话框每次翻页都重渲染，
@@ -34,16 +35,6 @@ import { useGameStore2 } from '../core/game/questStore';
  */
 const NPC_NAME: Record<string, string> = {};
 for (const n of NPCS) NPC_NAME[n.id] = n.name;
-
-/** 台词样式统一走这里。行高 1.9 是给中文长句留的呼吸位，17px 保证「纯文字」也读得舒服。 */
-const LINE: CSSProperties = {
-    fontSize: 17,
-    lineHeight: 1.9,
-    color: '#ffffff',
-    textShadow: '0 2px 8px rgba(0,0,0,0.55)',
-    // 台词长短不定，但对话框高度别跟着跳 —— 玩家视线在屏幕底部，跳一次就要重新找一次
-    minHeight: 64,
-};
 
 export function DialogBox() {
     const dialog = useGameStore2((s) => s.dialog);
@@ -84,17 +75,7 @@ export function DialogBox() {
     const speaker = NPC_NAME[dialog.npc] ?? dialog.npc;
 
     return (
-        <div
-            style={{
-                position: 'fixed',
-                left: '8%',
-                right: '8%',
-                bottom: '6%',
-                pointerEvents: 'auto', // UI.tsx 根节点是 none，这里显式打开才能接住点击/滚轮
-                userSelect: 'none',
-                zIndex: 40, // 压在 InteractHint(30) 之上：对话时不该再看见「按 F」提示条
-            }}
-        >
+        <div className="ui-dialog">
             {/* 进场：从下方滑入 + 淡入。keyframes 写在组件里，不污染全局样式表 */}
             <style>{`
                 @keyframes dlgIn {
@@ -127,78 +108,34 @@ export function DialogBox() {
                     // 向下滚 = 下一页；向上滚不倒退（台词是线性的，回头没有意义）
                     if (e.deltaY > 0) nextDialogLine();
                 }}
-                style={{
-                    position: 'relative',
-                    padding: '18px 22px 22px',
-                    borderRadius: 12,
-                    background: 'rgba(12,14,22,0.82)',
-                    backdropFilter: 'blur(8px)',
-                    WebkitBackdropFilter: 'blur(8px)',
-                    border: '1px solid rgba(255,255,255,0.10)',
-                    boxShadow: '0 12px 40px rgba(0,0,0,0.55)',
-                    cursor: 'pointer',
-                    animation: 'dlgIn 0.26s ease-out both',
-                }}
+                className="dialog-card"
             >
+                {/* 四角香槟金细弧 + 小星：和任务面板/小地图同一套饰纹语言，克制不压字 */}
+                <CornerFiligree pos="tl" inset={8} className="dialog-orn" />
+                <CornerFiligree pos="tr" inset={8} className="dialog-orn" />
+                <CornerFiligree pos="bl" inset={8} className="dialog-orn" />
+                <CornerFiligree pos="br" inset={8} className="dialog-orn" />
+
                 {/* 说话人：左上角小名牌。悬在边框上，视觉上把「谁在说」和「说了什么」分开 */}
-                <div
-                    style={{
-                        position: 'absolute',
-                        top: -13,
-                        left: 18,
-                        padding: '2px 12px',
-                        borderRadius: 8,
-                        background: 'rgba(20,24,36,0.96)',
-                        border: '1px solid rgba(232,216,168,0.32)',
-                        color: '#e8d8a8',
-                        fontSize: 14,
-                        fontWeight: 700,
-                        letterSpacing: 0.5,
-                        lineHeight: 1.6,
-                    }}
-                >
-                    {speaker}
+                <div className="dialog-speaker">
+                    <MoonCrest size={11} className="dialog-speaker-mark" />
+                    <span>{speaker}</span>
                 </div>
 
                 {/* 台词正文 —— 纯文字，没有立绘 */}
-                <div style={LINE}>{text}</div>
+                <div className="dialog-line">{text}</div>
 
                 {/* 右下角翻页提示 */}
-                <div
-                    style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'flex-end',
-                        gap: 6,
-                        marginTop: 6,
-                    }}
-                >
-                    <span
-                        style={{
-                            color: '#e8d8a8',
-                            fontSize: 13,
-                            lineHeight: 1,
-                            animation: 'dlgBlink 1.15s ease-in-out infinite',
-                        }}
-                    >
-                        ▼
-                    </span>
-                    <span style={{ fontSize: 12, color: '#9aa6bd' }}>
+                <div className="dialog-next">
+                    <span className="dialog-arrow">▼</span>
+                    <span className="dialog-next-label">
                         {isLast ? '点击 / F 结束' : '点击 / F 继续'}
                     </span>
                 </div>
 
                 {/* 页码：多行台词时给个「还剩多少」的进度感，也方便调试对不上文案的情况 */}
                 {total > 1 && (
-                    <div
-                        style={{
-                            position: 'absolute',
-                            right: 22,
-                            top: 14,
-                            fontSize: 11,
-                            color: 'rgba(154,166,189,0.75)',
-                        }}
-                    >
+                    <div className="dialog-page">
                         {idx + 1} / {total}
                     </div>
                 )}

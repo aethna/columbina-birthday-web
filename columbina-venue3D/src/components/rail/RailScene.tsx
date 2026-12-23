@@ -9,7 +9,7 @@ import { input } from '../../core/input/controls';
 import { railCurtain, stationMarker, useRailPanel, type RailAction } from '../../core/world/railPanel';
 import { bellAt, stops } from '../../core/world/railway';
 import { tdiff, tdiffZ } from '../../core/worldWrap';
-import { createTrip, type Trip } from '../../core/world/trip';
+import { createTrip, DOOR_Z, LIFT_X, type Trip } from '../../core/world/trip';
 import { trainDetailIdle } from '../../core/quality';
 import { buildLandmarks, buildViaduct, createRailView, mountMoonBoat } from './viaduct';
 import { pushRailStructures, skiffFloor } from './buildingCollision';
@@ -185,10 +185,19 @@ function mount(scene:T.Scene,canvas:HTMLCanvasElement,renderer:Parameters<typeof
     canvas.addEventListener('wheel',wheel,{capture:true,passive:false});
     canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',move);
     canvas.addEventListener('lostpointercapture',up);
+    const localP=new T.Vector3(),localInv=new T.Matrix4();
     function collide(p:T.Vector3,preX:number,preZ:number){
         r.collide(p);
         pushRailStructures(p,line.position,line.userData.solidColliders,preX,preZ);
-        return boatView?skiffFloor(p.x-line.position.x,p.z-line.position.z):-Infinity;
+        let floor=boatView?skiffFloor(p.x-line.position.x,p.z-line.position.z):-Infinity;
+        // 任务3：落地后的升降托盘是实体踏板（顶面比石砖高一个托盘厚度）。
+        // 从升降梯下来的一刻人物正站在托盘上，必须把托盘顶面算作落脚面，否则会陷进托盘 0.196m。
+        if(r.door>.5){
+            localP.copy(p).applyMatrix4(localInv.copy(r.coach).invert());
+            if(Math.abs(localP.x-r.side*LIFT_X)<=.73 && Math.abs(localP.z-DOOR_Z)<=.575)
+                floor=Math.max(floor,r.threshold.y-r.liftDrop*(1-r.lift));
+        }
+        return floor;
     }
     function nearestBell(bell:T.Vector3){
         if(!owner)return pin.copy(bell);

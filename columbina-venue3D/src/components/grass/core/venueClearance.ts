@@ -31,7 +31,9 @@ export function venueClearance() {
         }
         if (BANQUET_ON && (phase === 'feast' || phase === 'done')) {
             const centre = [BANQUET_X, BANQUET_Z]
-            field.stroke(centre, centre, TABLE_R + .54, TABLE_R + 1.55, .13)
+            // 压低宴会周边：内圈盖住椅脚/桌脚（座位圈半径 2.82 m、椅背再往外约 0.5 m），
+            // 外圈拉宽成 2.25 m 的软坡，避免一圈高草顶到椅背；只压高度，不动草色分区。
+            field.stroke(centre, centre, TABLE_R + .95, TABLE_R + 3.2, .10)
         }
         for (const { x, z } of getNpcMarks()) field.stroke([x,z], [x,z], .38, 1.1, .24)
         if (collect && phase !== 'letter') for (const id of Object.keys(POINT_SPOTS)) {

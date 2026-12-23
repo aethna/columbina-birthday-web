@@ -30,11 +30,14 @@ const modules = {
     gameStore: { useGameStore: store, selectMoveFrozen: () => false },
     questStore: { useGameStore2: store },
     uniforms: { uTime: { value: 0 } },
+    // 任务8：角色帧按 visit 状态调用月亮船碰撞；本测试只验证地面边界，船碰撞用空实现。
+    crescentBoat: { pushMoonBoat: () => false },
 };
 for (const path of ['core/utils/query', 'core/input/controls', 'core/venueRing', 'core/world/treeCollide',
-    'core/world/banquetCollision', 'core/world/ranges', 'core/world/moonVoyage', 'core/world/moonPanel',
+    'core/world/banquetCollision', 'core/world/decorCollision', 'core/world/ranges', 'core/world/moonVoyage', 'core/world/moonPanel',
     'core/worldWrap', 'core/worldRegions', 'core/world/waterState', 'core/world/locomotion', 'core/world/keepOut',
-    'core/game/layout', 'core/world/trip', 'components/character/config', 'components/columbina/secondaryMotion']) {
+    'core/game/layout', 'core/world/trip', 'core/characterRenderLayer', 'core/characterBrightness', 'components/character/config',
+    'components/columbina/secondaryMotion']) {
     modules[path.split('/').at(-1)] = await import(new URL(path + '.ts', src));
 }
 hooks.deregister();
@@ -132,6 +135,48 @@ test('角色在石桌副本上移动，推出量与原点一致且不跳回原�
     assert.ok(Math.hypot(copy[0]-base[0],copy[1]-base[1])<.001,`${base} vs ${copy}`);
 });
 
+test('宴会左树与月牙石桌排除区重叠：真实角色帧把玩家推出两者之外，不夹在缝里',()=>{
+    const { registerDecorColliders } = modules.decorCollision;
+    const [tx,tz]=[-8.8,-4.21];
+    const release=registerDecorColliders(new three.Group(),[{x:tx,z:tz,r:.17,y:-1,h:6}]);
+    const [dx,dz]=modules.layout.DESK_XZ, cos=Math.cos(modules.layout.DESK_YAW), sin=Math.sin(modules.layout.DESK_YAW);
+    const {DESK_HALF_X,DESK_HALF_Z}=modules.keepOut;
+    const deskQ=(x,z)=>{
+        const wx=x-dx, wz=z-dz;
+        const lx=wx*cos-wz*sin, lz=wx*sin+wz*cos;
+        return Math.hypot(lx/(DESK_HALF_X+.3),lz/(DESK_HALF_Z+.3));
+    };
+    const outside=(x,z)=>Math.hypot(x-tx,z-tz)>=.17+.3-1e-3 && deskQ(x,z)>=1-1e-3;
+    try {
+        const starts=[];
+        for(let k=0;k<12;k++){
+            const a=k*Math.PI*2/12;
+            const sx=tx+Math.cos(a)*1.25, sz=tz+Math.sin(a)*1.25;
+            if(outside(sx,sz)) starts.push([sx,sz]);
+        }
+        assert.ok(starts.length>=4,`外侧起点不足 ${starts.length}`);
+        for(const [sx,sz] of starts){
+            win.__game.warp(sx,sz); step();
+            camera.rotation.y=Math.atan2(-(tx-sx),-(tz-sz));
+            key('KeyW',true);
+            let worstTree=Infinity, worstDesk=Infinity;
+            for(let i=0;i<60;i++){
+                step();
+                const x=player.position.x, z=player.position.z;
+                worstTree=Math.min(worstTree,Math.hypot(x-tx,z-tz)-(.17+.3));
+                worstDesk=Math.min(worstDesk,deskQ(x,z)-1);
+            }
+            key('KeyW',false); step(8);
+            assert.ok(worstTree>-.02,`穿进左树 ${worstTree.toFixed(3)} @${sx.toFixed(2)},${sz.toFixed(2)}`);
+            assert.ok(worstDesk>-.02,`穿进月牙桌 ${worstDesk.toFixed(3)} @${sx.toFixed(2)},${sz.toFixed(2)}`);
+        }
+    } finally {
+        key('KeyW',false);
+        release();
+        step(8);
+    }
+});
+
 test('触发导航后穿过真湖，从深水游到浅水目标恢复互动；跳跃或传送立即打断导航', () => {
     win.__game.warp(0, -151);
     step();
@@ -180,19 +225,24 @@ test('相机转向后 W 沿新方向移动，打开相册时按键不推人，�
     key('Space', false);
 });
 
-test('原地长按跳跃会向前滑翔，落地后不会自动补走一整步', () => {
+test('原地跳跃后空中再按空格展开滑翔，落地后不会自动补走一整步', () => {
     win.__game.warp(0, -10);
     player.rotation.y = 0;
     step();
     key('Space', true);
-    step(20);
+    step(1);
+    key('Space', false);
+    step(6);
+    key('Space', true);
+    step(1);
+    key('Space', false);
+    step(14);
     assert.equal(motion.mode, 'glide');
     for (let i = 0; i < 60 && !motion.contact; ++i) step();
     assert.equal(motion.mode, 'ground');
     const z = player.position.z;
     assert.ok(z > -9.4);
     step(30);
-    key('Space', false);
     assert.equal(player.position.z, z, '滑翔的水平速度不能误触发松开 WASD 的地面收尾');
 });
 
@@ -234,7 +284,7 @@ test('减速穿过停步阈值时，长帧不吞掉最后一段距离，停稳�
     for (const hz of [30, 120, 144]) assert.ok(Math.abs(settle(hz) - distance) < 1e-9, `${hz} Hz 停步距离不一致`);
 });
 
-test('从浅滩按 W + 空格滑入深水，未接触水面时不提前游泳，落水不连跳', () => {
+test('从浅滩按 W + 跳起后空中再按空格滑入深水，未接触水面时不提前游泳，落水不连跳', () => {
     for (const hz of [30, 60, 120]) {
         win.__game.warp(0, -160.55);
         camera.rotation.y = Math.PI;
@@ -243,11 +293,16 @@ test('从浅滩按 W + 空格滑入深水，未接触水面时不提前游泳，
         assert.equal(motion.mode, 'wade');
         key('KeyW', true);
         key('Space', true);
-        step(hz / 2, hz);
-        assert.equal(motion.mode, 'glide');
-        assert.ok(motion.y > motion.waterY && !motion.contact);
-        step(hz, hz);
+        step(1, hz);
         key('Space', false);
+        step(Math.ceil(hz / 8), hz);
+        key('Space', true);
+        step(1, hz);
+        key('Space', false);
+        step(Math.ceil(hz / 8) - 1, hz);
+        assert.equal(motion.mode, 'glide');
+        assert.ok(!motion.contact && !motion.canInteract, '未接触水面时保持滑翔、不提前切游泳');
+        step(hz, hz);
         key('KeyW', false);
         assert.equal(motion.mode, 'swim');
         assert.ok(motion.depth > 0.95 && motion.contact && !motion.canInteract);

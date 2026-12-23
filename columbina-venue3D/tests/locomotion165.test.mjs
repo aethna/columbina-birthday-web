@@ -57,7 +57,7 @@ test('真实北峰和陡坡：换腿腾空时不向下拽人，低膝也不埋�
     group.rotation.y=0;
 });
 
-test('一轮蛙泳：同步外划、收至胸前、屈膝蹬夹、手脚伸直滑行；不交替打腿',()=>{
+test('一轮泳姿：蛙泳臂同步外划抱水，腿为自由泳左右交替打腿',()=>{
     group.position.set(0,0,0);
     const apply=bindLocomotionPose(bones);
     const poses=[];
@@ -66,16 +66,23 @@ test('一轮蛙泳：同步外划、收至胸前、屈膝蹬夹、手脚伸直�
         apply({...createLocomotion(),mode:'swim',swimWeight:1,effort:1,stroke:Math.PI*2*i/100});
         const l=pos('左手首'),r=pos('右手首'),a=pos('左足首D'),b=pos('右足首D');
         assert.ok(Math.abs(l.z-r.z)<.012 && Math.abs(l.y-r.y)<.012,`双手未同步，${i}%: ${l.z-r.z}, ${l.y-r.y}`);
-        assert.ok(Math.abs(a.z-b.z)<.012 && Math.abs(a.y-b.y)<.012,`双脚未同步，${i}%`);
-        assert.ok(a.x-b.x>.055,`收腿时两踝不能交叉，${i}%：${a.x-b.x}`);
+        assert.ok(a.x-b.x>.055,`两踝不能交叉，${i}%：${a.x-b.x}`);
         assert.ok(l.x-r.x>.02,'两手不交叉');
         poses.push({p:i,width:l.x-r.x,reach:l.z-pos('腰').z,feet:a.x-b.x,knee:bone('左ひざD').rotation.x,
-            ankle:a.z-pos('腰').z,head:pos('頭').y});
+            ankle:a.z-pos('腰').z,head:pos('頭').y,legY:a.y-b.y});
     }
-    const sweep=poses.reduce((a,b)=>a.width>b.width?a:b),tuck=poses.reduce((a,b)=>a.knee>b.knee?a:b);
-    const pull=poses.reduce((a,b)=>a.reach<b.reach?a:b),kick=poses.reduce((a,b)=>a.feet>b.feet?a:b);
-    assert.ok(sweep.width>.69 && sweep.p<pull.p && pull.p<=tuck.p && tuck.p<kick.p,JSON.stringify({sweep,pull,tuck,kick}));
-    assert.ok(tuck.knee>1.2 && kick.feet>.38 && pull.head>poses[90].head+.018);
-    for(const p of poses.slice(84,100))assert.ok(p.reach>.54 && p.width<.25 && p.knee<.25 && p.feet<.19 && p.ankle<-.6,JSON.stringify(p));
+    const sweep=poses.reduce((a,b)=>a.width>b.width?a:b);
+    const pull=poses.reduce((a,b)=>a.reach<b.reach?a:b);
+    assert.ok(sweep.width>.69 && sweep.p<pull.p,JSON.stringify({sweep,pull}));
+    assert.ok(pull.head>poses[90].head+.018);
+    for(const p of poses.slice(84,100))assert.ok(p.reach>.54 && p.width<.25,JSON.stringify(p));
     assert.ok(poses[90].reach-pull.reach>.2);
+    // 自由泳打腿：左右反相（legY 有正有负并穿零），幅度明显，膝盖不再做蛙泳大收腿。
+    const legYs=poses.map(p=>p.legY),maxY=Math.max(...legYs),minY=Math.min(...legYs);
+    const crossings=poses.filter((p,i)=>i>0&&Math.sign(p.legY)!==Math.sign(poses[i-1].legY)).length;
+    const knees=poses.map(p=>p.knee);
+    assert.ok(maxY>.025 && minY<-.025,`打腿未左右交替：${maxY}, ${minY}`);
+    assert.ok(crossings>=2,`打腿穿零次数 ${crossings}`);
+    assert.ok(Math.max(...knees)-Math.min(...knees)>.15,`膝部未随打腿摆动`);
+    assert.ok(Math.max(...knees)<1.0,`膝盖仍在大幅收腿：${Math.max(...knees)}`);
 });

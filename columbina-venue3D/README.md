@@ -8,26 +8,23 @@
 
 ---
 
-## 1. 仓库里有什么 / 没有什么
+## 1. V22 · 月夜会场与宴会加载（2026-12-23）
 
-| | 状态 | 体积 |
-|---|---|---|
-| 代码（`src/`、`packages/`、配置、`build/mmdCompat.js`、`tests/`） | ✅ 已入库 | 不含运行素材 |
-| 运行时素材（`public/`） | ❌ **未入库** | 529 项基础素材，另需 29 项授权文件 |
-| 构建时模型与贴图（`src/assets/` 和 `build/flightMesh.json`） | ❌ **未入库** | 7 文件 |
-| `node_modules/`、`dist/`、`_logs/` | ❌ 不入库（`.gitignore` 已忽略前两项） | — |
+本版更新手机任务列表、地图与地标、角色和委托、提瓦特星球、森林和碰撞。宴会布景在委托完成后加载，黑幕期间分帧安排角色入座。已移除测试用的跳阶段入口。
 
-**1.81 月亮船与星空月台**：向维护者索取 `columbina-venue3D-assets-v1.81.zip`（512,616,026 字节，536 项基础素材及 3 份交接文件）。SHA-256：`321587d095c9d6b09373b6ebf77ef86f59bcd6102562a0ffd2257d6c1f8e4152`。不要用 1.72 或旧 Release 代替。
+仓库只提供代码、配置、测试、工具和说明。请向项目维护者确认配套素材版本及使用权限。**请勿沿用 1.81 素材包，也不要将旧包的测试文件覆盖到本版。**
 
-三月女神模型（miHoYo/玉花了了）禁止二次分发、改造及商用，不包含在仓库和部署包内。按作者说明从仙渺见花处获取原版，保留读我、署名。**公开托管会直接暴露模型文件，未取得相应授权不可上线。** 列车、花海等同样有非商用限制，请核对随包说明。
+| 配套素材 | V22 |
+|---|---|
+| 文件 | `columbina-venue3D-assets-v22-runtime-20261223.zip` |
+| 字节数 | 524313532 |
+| SHA-256 | `a1681d516e5ae721e295b5bbda82a84b9ae26e81a3300fa38ee02e2f79066c43` |
+| 构建输入 | public/ 下 549 项（含三月女神 3 个 PMX 和 23 张 PNG）、src/assets/ 下 6 项、build/flightMesh.json |
+| 交接文件 | 部署说明.md、assets-v22.json、verify-assets.mjs |
 
-在本目录解压，保持下面的相对位置，保留代码中的 `build/mmdCompat.js`：
+将包解压至干净的 `columbina-venue3D/` 源码目录，合并同名目录，保留 `build/mmdCompat.js`。保留 UTF-8 文件名和大小写。素材包、展开的资源、node_modules 及 dist 均不入库。
 
-```
-columbina-venue3D/public/        ← zip 内 public/
-columbina-venue3D/src/assets/    ← zip 内 src/assets/
-columbina-venue3D/build/flightMesh.json  ← 风翼网格，构建和测试需要
-```
+三月女神模型署名 miHoYo/玉花了了，来源为仙渺见花。原配布说明禁止二次分发、改造及商用。转交或公开托管前须确认相应许可。公开部署会直接暴露模型和贴图。列车、花海等素材也有各自的使用限制。请保留来源和署名，文件校验不代表取得许可。
 
 ---
 
@@ -49,6 +46,7 @@ columbina-venue3D/
 └── public/                     ← 需要从素材包解包
     ├── models/  columbina/  npc-textures/  mmd/  motion/
     ├── venue/  forest/  rail/  textures/  basis/
+    ├── art/  moon-sisters/
     └── audio/  sky/  fonts/  licenses/
 ```
 
@@ -58,16 +56,16 @@ columbina-venue3D/
 
 ```bash
 # 进入 columbina-venue3D 子目录，解压本版包后用 Node 24、pnpm 11.28.5：
-node verify-assets.mjs --base
-node verify-assets.mjs --import "已获授权的三套原件所在父目录"  # 已导入可跳过
-node verify-assets.mjs  # 须通过 565/565 项
+node verify-assets.mjs          # 556/556，含三月女神 26/26
 pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm test
-pnpm dev              # https://localhost:5181  （vite.config.js 开了 https）
-pnpm build            # → dist/
+pnpm build
+node verify-assets.mjs --dist   # 549/549，含三月女神 26/26
 pnpm preview
 ```
+
+日常开发用 `pnpm dev`。在没有提瓦特星球离线原件的源码副本中，测试仅跳过 3 项美术溯源检查。运行贴图的哈希、尺寸、路径、球面几何及轨道仍会检查。原件路径见 `scripts/teyvat.mjs`，如需复现派生贴图还须匹配清单里的 ffmpeg 版本。
 
 Three.js 和 `@types/three` 均为 r182。pnpm 工作区配置使 MMD 加载器与应用共享同版本声明；请保留配置和锁文件。`pnpm test` 也包含全工程类型回归。
 
@@ -136,7 +134,7 @@ location /venue3D/ {
 >
 > 旧包缺少列车、风翼和新贴图，无法构建 1.72。
 
-1.81 的逐文件校验清单与脚本随部署包提供，不要提交至公开库。
+V22 的逐文件校验清单与脚本随部署包提供，不要提交至公开库。
 
 ---
 

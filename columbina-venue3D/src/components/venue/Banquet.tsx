@@ -7,10 +7,14 @@
  *
  * ★ 2026-10-23 第十轮（team round8-feast / t1）——用户原话：「切蛋糕场景，桌子扩大，
  *   人物坐的散开一些，太挤了。两个模型之间的距离控制在能再放一个模型。」
- *   直径 3.4 → **4.8**：座位圈 2.12 → 2.82 m，每席弧长 0.83 → **1.107 m**
- *   （人物模型最宽处约 0.55~0.6 m ⇒ 相邻两人之间还能再塞一个同尺寸模型，
- *   剩余净空约 0.107 m）。桌面陈设半径同乘 `FOOD_K = 4.8/3.4 = 1.412`，
- *   椅子/座次/主位索引语义全部不变（几何全由 `SEAT_R` 推出）。
+ *   直径 3.4 → **4.8**：座位圈 2.12 → 2.82 m。桌面陈设半径同乘
+ *   `FOOD_K = 4.8/3.4 = 1.412`，椅子/座次/主位索引语义全部不变
+ *   （几何全由 `SEAT_R` 推出）。
+ *
+ * ★ 席数改版：**16 → 15 等分**（14 位 NPC + 主位空椅）。
+ *   每席 24°（360°/15），座位圈 2.82 m ⇒ 每席弧长 **1.180 m**
+ *   （人物最宽约 0.55~0.6 m，相邻仍能再塞一个）。环位公式、椅子、餐具、
+ *   朝向、接触影全部走 `BanquetContact.ts` 的同一套：`seatDeg(k) = -90° + 24k`。
  *
  * ── 素材来路 ────────────────────────────────────────────────────────────
  *   · 圆桌 `table_round.glb` —— Poly Haven **CC0**（原名 `round_wooden_table_01`，
@@ -29,13 +33,13 @@
  *   代价：中心柱脚被横向拉宽约 4.4 倍（真实宴会长桌/圆桌本来就是粗柱脚）；
  *   台面厚度 0.083 × 0.78 = 0.065 m，仍属正常。
  *
- * ── 座次（16 席 = 环 16 位，主位那 1 席摆椅子但**空着**）─────────────────
- *   环位 `k = 0..15`，角度 `−90° + k·22.5°`（世界 xz 平面，`k=0` 在桌心正 −z 侧，
+ * ── 座次（15 席 = 环 15 位，主位那 1 席摆椅子但**空着**）─────────────────
+ *   环位 `k = 0..14`，角度 `−90° + k·24°`（世界 xz 平面，`k=0` 在桌心正 −z 侧，
  *   正对哥伦比娅的站位 `CAKE_STAND_XZ = [0, −10]`）。座位圈半径 `TABLE_R + SEAT_D`
- *   = 2.82 m（周长 17.72 m ÷ 16 = **1.107 m/席**；改前 ⌀3.4 时是 2.12 m / 0.83 m）。
- *   `seatSpots()` 返回 16 席：前 15 个给 NPC（索引语义**刻意与长桌那版一致** ⇒
- *   `NpcCrowd.tsx` 的 `SEAT_ORDER` 不需要改），第 16 个（索引 15）是**主位 k=0**，
- *   只用来摆那把空椅子（哥伦比娅归 `MmdCharacter` 管、站在 (0,−10) 切蛋糕）。
+ *   = 2.82 m（周长 17.72 m ÷ 15 = **1.180 m/席**；改前 ⌀3.4 时是 2.12 m / 0.83 m）。
+ *   `seatSpots()` 返回 15 席：前 14 个（索引 0..13）给 NPC，最后 1 个（索引 14）是
+ *   **主位 k=0**，只用来摆那把空椅子（哥伦比娅归 `MmdCharacter` 管、站在 (0,−10) 切蛋糕）。
+ *   `NpcCrowd.tsx` 的 `SEAT_ORDER` 同步删掉原索引 7（14 位 NPC 与索引 0..13 一一对应）。
  *
  * ── URL 开关（项目规矩：所有要 A/B 的量都得上 URL）────────────────────────
  *   ?banquet=0        整桌不加载
@@ -61,6 +65,11 @@
  *                     不是按总高（旧 `?bchairh` 已废弃，见 `SEAT_H` 注释）
  *   ?bchairmix=0      椅子统一用同一款（缺省 1，但池里现在只有 1 款 ⇒ 等价）
  *   ?bchairback=<m>   椅子相对座位点朝桌心的位移（缺省 −0.12）
+ *   ?bshadow=0        关接触影（缺省 1 = 开；全部合批成 1 个 InstancedMesh、1 draw call）
+ *   ?binst=0          关③静态陈设 InstancedMesh 合批（缺省 1 = 开；回退到逐件 draw）
+ *   ?bwarm=<k>        蛋糕暖意：缺省 = 纯材质暖色（**不建任何动态灯**）；0 = 关；
+ *                     正值 = 额外保留旧的调试点光（不投影、短距）
+ *   ?bflicker=0       关闭烛光微动，还原原静态顶点色（缺省开）
  *   ?bdebug=1         打印每件素材的加载/摆位明细
  *
  * ── 关于椅子（`public/venue/chairs/`，10 件 Poly Haven CC0）────────────────
@@ -84,7 +93,7 @@ import * as THREE from 'three';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { QNUM } from '../../core/utils/query';
+import { QNUM, QSTR } from '../../core/utils/query';
 import { hash01 } from '../../core/venueRing';
 import { BANQUET_XZ } from '../../core/game/layout';
 import { mountBanquet } from '../../core/world/banquetCollision';
@@ -92,6 +101,51 @@ import { useGameStore2 } from '../../core/game/questStore';
 import { QUESTS } from '../../core/game/copy';
 import { nearestRegionCenter, worldHeightCPU } from '../../core/worldRegions';
 import { normalizeBanquetWood } from './banquetMaterials';
+import { batchBanquetInstances, disposeBanquetInstances } from './banquetInstances';
+import { createBanquetWarm, type BanquetWarmSession } from './banquetWarm';
+import {
+    DecorGeometryBuilder,
+    cakeCrownLayout,
+    cakePlacement,
+    buildCakeFiligreeGeometry,
+    buildCrownStarGeometry,
+    createDecorMaterial,
+    moonBandLayout,
+    CAKE_LIFT_Y,
+    CAKE_MIN_Y,
+    CAKE_MODEL_TOP_Y,
+    CAKE_TOP_FACE_Y,
+    type CakeFiligreeTiers,
+    type LayerEnv,
+} from './cakeFiligree';
+import { buildTabletopInlayGeometry, TABLETOP_INLAY_LIFT } from './tableTrim';
+import {
+    applyCakeCandlelight,
+    createCandleFlicker,
+    createCandleGlow,
+    disposeCandleGlow,
+    findFlameLocalPoints,
+    planCandleGlow,
+    warmCandleFlameMaterials,
+    type CandleFlamePoint,
+    type CandleFlickerSession,
+    type CandleGlowPlate,
+} from './CandleGlow';
+import {
+    CAKE_WARM_EMISSIVE,
+    applyCakeWarmth,
+    buildTableLayout,
+    chairSpotAt,
+    createContactShadows,
+    createOptionalCakeWarmLight,
+    isBanquetChairFitDone,
+    planContactShadows,
+    resolveBanquetWarm,
+    ringSeatSpot,
+    seatRingOrder,
+    toneChairMaterials,
+    type BanquetPropInst,
+} from './BanquetContact';
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 1. URL 开关与几何常量
@@ -130,9 +184,8 @@ export const TABLE_R = TABLE_D / 2;
  *  0.14 m」这类相对关系不变。要回到旧的固定半径：`?bfoodk=1`。 */
 const TABLE_FOOD_D = 3.4;
 const FOOD_K = QNUM('bfoodk', TABLE_D / TABLE_FOOD_D)!;
-/** 陈设极坐标半径 → 实际半径（米）。`onTable()` 内部对每个 `r` 都过这一层，
- *  这样「餐盘离桌沿 0.14 m」「内圈从蛋糕外 0.95 m 起」这些相对关系与 `TABLE_D` 解耦。 */
-const R_TABLE = (r: number) => r * FOOD_K;
+/* `R_TABLE` / `onTable()` 已随陈设布局迁到 `BanquetContact.ts`
+ * （`tablePointOnLocal()` 内部乘 `FOOD_K`，同一套相对半径关系不变）。 */
 /** 圆桌素材归一化后的直径（`_tools/glb_bbox.py` 实测 `table_round.glb`）。 */
 const TABLE_GLB_D = 1.393;
 
@@ -142,6 +195,8 @@ const TABLE_GLB_D = 1.393;
 const CAKE_H = QNUM('bcake', 1.55)!;
 /** 摆不摆零食/饮料/果盘。 */
 const FOOD_ON = QNUM('bfood', 1)! > 0;
+/** ③ 静态陈设合批开关：缺省开；`?binst=0` 回退到逐件 draw（不删除任何原 Mesh）。 */
+const INSTANCED = QNUM('binst', 1)! > 0;
 /** 道具自发光强度（会场夜里全靠它把道具从雾里拉出来）。 */
 const EMIS = QNUM('bemis', 0.34)!;
 /** 蛋糕自发光强度。旧月亮蛋糕靠它「自己在发光」（缺省曾是 0.55）；换成
@@ -162,6 +217,17 @@ const CAKE_EMIS = QNUM('bemis_cake', 0)!;
 const CAKE_COOL = QNUM('cakecool', 0)! > 0;
 const CAKE_COOL_TINT = new THREE.Color(0.9, 0.93, 1.0);
 const DEBUG = QNUM('bdebug', 0)! > 0;
+/** 接触影开关（?bshadow=0 关）与蛋糕暖意模式（缺省纯材质暖色、无灯；
+ *  ?bwarm=0 全关；?bwarm=<正数> 才额外建旧的调试点光）。 */
+const CONTACT_ON = QNUM('bshadow', 1)! > 0;
+const WARM = resolveBanquetWarm(QSTR('bwarm'));
+/** 烛光微动开关（缺省开；`?bflicker=0` 还原原静态）与 `?tfreeze` 定格语义。 */
+const FLICKER_ON = QNUM('bflicker', 1)! > 0;
+const T_FREEZE = QNUM('tfreeze');
+/** 首绘预热开关（P1）：缺省开；`?bprewarm=0` 回退到「不做任何预热挂载/零图元 draw」。 */
+const PREWARM_ON = QNUM('bprewarm', 1)! > 0;
+/** 最近一次 buildBanquet 实际合批的接触影实例数（给探针读）。 */
+let contactCount = 0;
 
 /* ── 椅子（`public/venue/chairs/`，10 件 Poly Haven CC0）──────────────────
  * ★ 缺省 = 1（摆）。`NpcCrowd` 的 `?npcpose` 缺省已改成 `sit`，
@@ -242,21 +308,9 @@ const MOON_ON = QNUM('bmoon', 1)! > 0;
 /** 环形山密度（0.5 = 稀、1.5 = 密）。`?bmooncraters=<k>`，只调观感不换形态。 */
 const MOON_CRATERS = QNUM('bmooncraters', 1)!;
 
-/** 桌面陈设。坐标是**桌面局部系**（米）：原点 = 桌心、y 起点 = 桌面高度 `TABLE_H`，
- *  最后由 `toWorld()` 绕桌心转 `BANQUET_YAW`。圆桌上一律用 `onTable(r, deg)`
- *  取点，不手写直角坐标（50 件陈设手写既没法保证正圆、也没法跟座次对齐）。
- *  `mirror !== false` 时同一件会镜像到 −z（长桌时代的遗留，圆桌版一律显式 `false`）。 */
-interface PropInst {
-    key: string;
-    x: number;
-    z: number;
-    /** **期望的真实高度（米）**。`scale = h / NORM_H[key]`，见下面的表。 */
-    h: number;
-    /** 绕 Y 的朝向（弧度）。缺省用 `hash01` 给一个确定性的随机角。 */
-    rot?: number;
-    /** `false` = 只摆 +z 这一份（缺省镜像到 ±z 两份）。 */
-    mirror?: boolean;
-}
+/** 桌面陈设（`BanquetContact.buildTableLayout()` 生成，坐标是**桌面局部系**：
+ *  原点 = 桌心、y 起点 = 桌面高度 `TABLE_H`，最后由 `toWorld()` 绕桌心转 `BANQUET_YAW`）。
+ *  圆桌上一律用极坐标取点，不手写直角坐标（陈设必须与 15 席座次严格对齐）。 */
 
 /**
  * ⚠️ 归一化例外表（`_tools/glbbox.py` 实测）。
@@ -273,78 +327,11 @@ const NORM_H: Record<string, number> = {
 };
 const nh = (key: string) => NORM_H[key] ?? 1;
 
-const D2R = Math.PI / 180;
-
-/** 第 k 个**环位**的角度（度）—— 与 `seatSpots()` 同一套：`k = 0` 在主位
- *  （桌心正 −z 侧，正对哥伦比娅站位），每席 +22.5°，k 增大朝主位**左手边**
- *  （世界 +x）。16 个环位刚好围一圈。 */
-const SEAT_DEG = (k: number) => -90 + k * 22.5;
-
-/** 桌上极坐标 → **局部系** x/z（再交给 `toWorld()`）。`r` 米、`deg` 度。
- *  ⚠️ `r` 是**基准半径**（按 ⌀3.4 桌面写的那套数字），实际半径一律经 `R_TABLE()`
- *  乘 `FOOD_K` —— 桌子放大后陈设跟着按比例外扩，不手改下面每一个数字。 */
-function onTable(r: number, deg: number): { x: number; z: number } {
-    const t = deg * D2R;
-    const dx = Math.cos(t), dz = Math.sin(t);            // 世界系里的单位方向
-    const c = Math.cos(BANQUET_YAW), s = Math.sin(BANQUET_YAW);
-    const rr = R_TABLE(r);
-    /* `toWorld` 是 x = lx·c + lz·s、z = −lx·s + lz·c ⇒ 这里用它的逆变换。 */
-    return { x: rr * (dx * c - dz * s), z: rr * (dx * s + dz * c) };
-}
-
-/* 布局思路（圆桌）：① 每席面前一副餐具；② 桌心一圈共用菜（酒、壶、茶具、点心）；
- * ③ 蛋糕外侧 4 支蜡烛；④ 两处果盘。半径依据（**基准 ⌀3.4 那套，经 `R_TABLE` 缩放**）：
- * 蛋糕水平半宽 ≈ 0.76 m ⇒ 内圈从 r = 0.95 起；桌面半径 1.70 m ⇒ 餐盘 1.42、
- * 酒杯 1.56（离桌沿 0.14 m）。⌀4.8 时它们变成 2.006 / 2.203（离桌沿仍是 0.197 m，
- * 因为 `TABLE_D` 与 `FOOD_K` 同乘 1.412 ⇒ 所有相对间距按同一比例放大）。
- * 所有 `h` 都是**实物高度（米）**，`scale = h / nh(key)`。 */
-const LAYOUT: PropInst[] = [];
-
-/* ① 每席一副：16 席 ×（雕花木盘 + 黄铜高脚杯）。杯略偏右手边 +5.6°，不与盘叠。 */
-for (let k = 0; k < 16; k++) {
-    const d = SEAT_DEG(k);
-    LAYOUT.push({ key: 'plate_carved', ...onTable(1.42, d), h: 0.045, mirror: false });
-    LAYOUT.push({ key: 'goblets_brass', ...onTable(1.56, d + 5.6), h: 0.22, mirror: false });
-}
-
-/* ② 蛋糕外侧 4 支蜡烛（45° 间隔，正好落在两席之间，且避开 r=0.76 的蛋糕）。
- *  用 `candle_brass` 而不是 `candle_wood`：后者是**单材质**木质烛台（火苗和木头
- *   在同一张贴图里），`EMIS × 2.4` 只会把整根木头按贴图点亮、夜里读不出火光；
- *   `candle_brass` 有独立的 `brass_candleholders_flame` 材质（BLEND + 4 张贴图、
- *   3 处火苗网格）⇒ 自发光只落在火苗上，才是真正的烛光。 */
-for (const d of [45, 135, 225, 315]) {
-    LAYOUT.push({ key: 'candle_brass', ...onTable(0.98, d), h: 0.24, mirror: false });
-}
-
-/* ③ 桌心一圈共用菜：夹在 16 席之间（`SEAT_DEG(k + 0.5)` 这类半格角度），
- *  r 1.00~1.22 ⇒ 既压不到餐盘（1.42）、也不挤蛋糕（≤0.76）。 */
-LAYOUT.push(
-    { key: 'bottles_wine', ...onTable(1.04, SEAT_DEG(0.5)), h: 0.32, mirror: false },
-    { key: 'bottles_wine', ...onTable(1.04, SEAT_DEG(8.5)), h: 0.32, mirror: false },
-    { key: 'jug_metal', ...onTable(1.06, SEAT_DEG(4.5)), h: 0.28, mirror: false },
-    { key: 'jug_clay', ...onTable(1.06, SEAT_DEG(12.5)), h: 0.26, mirror: false },
-    { key: 'teaset_01', ...onTable(1.12, SEAT_DEG(15.5)), h: 0.21, mirror: false },
-    { key: 'teaset_01', ...onTable(1.12, SEAT_DEG(1.5)), h: 0.21, mirror: false },
-    { key: 'basket_wicker_02', ...onTable(1.20, SEAT_DEG(6.5)), h: 0.26, mirror: false },
-    { key: 'snack_croissant', ...onTable(1.10, SEAT_DEG(6.0)), h: 0.08, mirror: false },
-    { key: 'cake_strawberry', ...onTable(1.16, SEAT_DEG(2.5)), h: 0.12, mirror: false },
-    { key: 'cake_carrot', ...onTable(1.16, SEAT_DEG(10.5)), h: 0.10, mirror: false },
-    { key: 'bowl_wood_02', ...onTable(1.14, SEAT_DEG(13.5)), h: 0.16, mirror: false },
-    { key: 'bowl_wood_01', ...onTable(1.14, SEAT_DEG(3.5)), h: 0.095, mirror: false },
-);
-
-/* ④ 两处果盘（雕花木盘 + 六样水果）：摆在 60° / 240°（正对两席之间的空档）。 */
-for (const d of [60, 240]) {
-    LAYOUT.push(
-        { key: 'plate_carved', ...onTable(1.06, d), h: 0.045, mirror: false },
-        { key: 'fruit_apple', ...onTable(1.02, d - 4), h: 0.085, mirror: false },
-        { key: 'fruit_pomegranate', ...onTable(1.06, d + 3), h: 0.10, mirror: false },
-        { key: 'fruit_pear', ...onTable(1.11, d - 1), h: 0.11, mirror: false },
-        { key: 'fruit_lychee', ...onTable(1.00, d + 7), h: 0.045, mirror: false },
-        { key: 'fruit_lime', ...onTable(1.04, d - 8), h: 0.055, mirror: false },
-        { key: 'fruit_kiwi', ...onTable(1.10, d + 8), h: 0.06, mirror: false },
-    );
-}
+/* 布局（15 席等分，24°）：① 每席一副餐具（15 盘 + 15 杯）；② 席间 4 支蜡烛；
+ * ③ 桌心共用菜 12 件（全部落在 15 席的中线）；④ 两处果盘。共 60 件。
+ * 半径依据（基准 ⌀3.4 那套，经 `FOOD_K` 缩放）：餐盘 1.42、酒杯 1.56（离桌沿 0.14 m
+ * 的基准关系不变），内圈 r 1.00~1.22 不压盘不挤蛋糕。全部 `h` 都是实物高度（米）。 */
+const LAYOUT: BanquetPropInst[] = buildTableLayout(FOOD_K, BANQUET_YAW);
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 2.5 座次 —— **导出的唯一真值**
@@ -355,7 +342,7 @@ for (const d of [60, 240]) {
 /** 座位离桌沿的水平退让（米）—— 站姿的人脚尖离桌沿 0.42 m 看着最自然。 */
 const SEAT_D = 0.42;
 /** 座位圈半径（米）：桌面半径 + `SEAT_D`。
- *  ⌀4.8 ⇒ **2.82**（周长 17.72 m ÷ 16 = **1.107 m/席**；改前 ⌀3.4 ⇒ 2.12 / 0.83 m/席）。
+ *  ⌀4.8 ⇒ **2.82**（周长 17.72 m ÷ 15 = **1.180 m/席**；改前 ⌀3.4 ⇒ 2.12 / 0.83 m/席）。
  *  `ringSpot()` / 椅子 / `NpcCrowd.npcSeatSpot()` 全从这里取 ⇒ 只改 `TABLE_D` 就够了。 */
 const SEAT_R = TABLE_R + SEAT_D;
 
@@ -364,10 +351,7 @@ const SEAT_R = TABLE_R + SEAT_D;
  *  `(sin a, 0, cos a)` ⇒ 对准方向 `(dx,dz)` 要 `a = atan2(dx, dz)`。
  *  与 `NpcCrowd.scatterSpots()` 的 `atan2(-x, -z)`（对准原点）同一套约定。 */
 function ringSpot(k: number): { x: number; z: number; yaw: number } {
-    const t = SEAT_DEG(k) * D2R;
-    const x = BANQUET_X + Math.cos(t) * SEAT_R;
-    const z = BANQUET_Z + Math.sin(t) * SEAT_R;
-    return { x, z, yaw: Math.atan2(BANQUET_X - x, BANQUET_Z - z) };
+    return ringSeatSpot(k, BANQUET_X, BANQUET_Z, SEAT_R);
 }
 
 /**
@@ -375,55 +359,38 @@ function ringSpot(k: number): { x: number; z: number; yaw: number } {
  *
  * 为什么只给 15：哥伦比娅归 `MmdCharacter` 管、位置走 `?char=`，缺省站在
  * `CAKE_STAND_XZ = [0, −10]`（主位正后方的 `CAKE_GAP = 0.92 m`，见 `BANQUET_Z`）。
- * 这一席**不返回给 `NpcCrowd`**（她不是 NPC，也没有椅子），免得她和 NPC 叠在一起。
+ * 这一席也返回给 `seatSpots()`（放在**索引 14**，只给椅子/探针用；`NpcCrowd` 的
+ *   `seatIndex` 只产 0..13 ⇒ 主位空着，她本人仍站 (0,−10) 切蛋糕）。
  *
- * ★ 返回顺序**刻意沿用长桌那版的索引语义**，所以 `NpcCrowd.tsx` 的 `SEAT_ORDER`
- *   一个字都不用改（用户 m02541 的硬要求「主位左侧是空、派蒙、荧；右侧是桑多涅」）。
- *   环位 k：`k = 0` 是主位，k 增大朝主位**左手边**（世界 +x），每席 22.5°。
- *   下表坐标是缺省几何（桌心 (0,−6.61)、`SEAT_R = 2.82`，即第十轮 ⌀4.8 桌）算出来的，
- *   `yaw` 一律朝桌心。⚠️ 第十轮前的旧表（`SEAT_R = 2.12`）坐标全部内缩 0.70 m，
- *   只改这里的数字不改公式是没用的 —— 公式取 `SEAT_R`，表只作说明：
+ * ★ 返回顺序保留主位相邻关系（用户 m02541 的硬要求「主位左侧是空、派蒙、荧；
+ *   右侧是桑多涅」）。环位 k：`k = 0` 是主位，k 增大朝主位**左手边**（世界 +x），
+ *   每席 **24°**（15 席等分）。下表坐标是缺省几何（桌心 (0,−6.61)、`SEAT_R = 2.82`）
+ *   算出来的，`yaw` 一律朝桌心（表只作说明，公式取 `SEAT_R`）：
  *
- *   | seatIndex | k  | k 的方位              | 世界 (x, z)        | 这一席是谁（SEAT_ORDER）|
- *   |-----------|----|-----------------------|--------------------|--------------------------|
- *   | 0         | 7  | 左手边最远            | ( 1.079, −4.005)   | furina                   |
- *   | 1         | 6  | 左手边                | ( 1.994, −4.616)   | lauma                    |
- *   | 2         | 5  | 左手边                | ( 2.605, −5.531)   | lyney                    |
- *   | 3         | 4  | 左手边（正 +x）       | ( 2.820, −6.610)   | lynette                  |
- *   | 4         | 1  | 左手边**最近**        | ( 1.079, −9.215)   | **lumine（荧）**         |
- *   | 5         | 2  | 左手边                | ( 1.994, −8.604)   | **paimon（派蒙）**       |
- *   | 6         | 3  | 左手边                | ( 2.605, −7.689)   | **aether（空）**         |
- *   | —         | 0  | **主位**（正 −z）     | ( 0.000, −9.430)   | 哥伦比娅（站／无椅子）   |
- *   | 7         | 9  | 右手边最远            | (−1.079, −4.005)   | neuvillette              |
- *   | 8         | 10 | 右手边                | (−1.994, −4.616)   | naifuer                  |
- *   | 9         | 11 | 右手边                | (−2.605, −5.531)   | ineffa                   |
- *   | 10        | 12 | 右手边（正 −x）       | (−2.820, −6.610)   | arlecchino               |
- *   | 11        | 13 | 右手边                | (−2.605, −7.689)   | aino                     |
- *   | 12        | 14 | 右手边                | (−1.994, −8.604)   | flins                    |
- *   | 13        | 15 | 右手边**最近**        | (−1.079, −9.215)   | **sandrone（桑多涅）**   |
- *   | 14        | 8  | 主位**正对面**        | ( 0.000, −3.790)   | freminet                 |
+ *   | seatIndex | k  | 世界 (x, z)        | 这一席（NpcCrowd SEAT_ORDER，删原索引 7 后）|
+ *   |-----------|----|--------------------|--------------------------------------------|
+ *   | 0         | 7  | ( 0.586, −3.852)   | furina                                     |
+ *   | 1         | 6  | ( 1.658, −4.329)   | lauma                                      |
+ *   | 2         | 5  | ( 2.442, −5.200)   | lyney                                      |
+ *   | 3         | 4  | ( 2.805, −6.315)   | lynette                                    |
+ *   | 4         | 1  | ( 1.147, −9.186)   | **lumine（荧）**                           |
+ *   | 5         | 2  | ( 2.096, −8.497)   | **paimon（派蒙）**                         |
+ *   | 6         | 3  | ( 2.682, −7.481)   | **aether（空）**                           |
+ *   | 7         | 9  | (−1.658, −4.329)   | naifuer                                    |
+ *   | 8         | 10 | (−2.442, −5.200)   | ineffa                                     |
+ *   | 9         | 11 | (−2.805, −6.315)   | arlecchino                                 |
+ *   | 10        | 12 | (−2.682, −7.481)   | aino                                       |
+ *   | 11        | 13 | (−2.096, −8.497)   | flins                                      |
+ *   | 12        | 14 | (−1.147, −9.186)   | **sandrone（桑多涅）**                     |
+ *   | 13        | 8  | (−0.586, −3.852)   | freminet                                   |
+ *   | 14        | 0  | ( 0.000, −9.430)   | **主位**（哥伦比娅空椅，不动）             |
  *
- *   ⇒ 主位四周是**一段连续弧**，且沿 k **递减**方向逐位读正好是任务要求的顺序：
- *      **空(k3) — 派蒙(k2) — 荧(k1) — 哥伦比娅(主位 k0) — 桑多涅(k15)**。
+ *   ⇒ 沿 k 递减逐位读：**空(k3) — 派蒙(k2) — 荧(k1) — 哥伦比娅(主位 k0) — 桑多涅(k14)**。
  *      这就是为什么左手边不能简单按 k 递增排：荧必须紧贴主位，空要退到第三席。
  */
 export function seatSpots(): { x: number; z: number; yaw: number }[] {
-    const ks: number[] = [];
-    /* 左手边 7 席（k1~k7）要装 i=4,5,6 + i=0..3 这两段，**不能**按 k 递增排：
-     * 任务要求「空 — 派蒙 — 荧 — 哥伦比娅 — 桑多涅」是连续弧，沿 k 递减读，
-     * 所以荧(i=4) 必须紧贴主位 k1，空(i=6) 退到 k3。 */
-    for (let i = 0; i <= 3; i++) ks.push(7 - i);   // i=0..3 → k7, k6, k5, k4（外段）
-    ks.push(1, 2, 3);                              // i=4,5,6 → k1, k2, k3（贴主位）
-    for (let i = 7; i <= 13; i++) ks.push(i + 2);   // i=7..13 → k9 … k15（右手边，i=13 最近主位）
-    ks.push(8);                                     // i=14 主位正对面
-    /* 索引 15 = **主位 k0**（哥伦比娅，空椅子）。
-     * 2026-10-20 Lead 批复：整环缺一把会让人以为漏了人，所以把主位那一席也返回出来，
-     * 椅子照摆、人照站（她站在 (0,−10) 切蛋糕）。
-     * ⚠️ `NpcCrowd` 只用 `seats[seatIndex(id) % seats.length]`，`seatIndex` 只产 0..14，
-     *    ⇒ 把主位**追加在末尾**对 15 个 NPC 的落点零影响（已核对两处消费点：
-     *    `NpcCrowd.tsx:331/339` 与 `:477/480`）。 */
-    ks.push(0);
-    return ks.map(ringSpot);
+    /* 下标 → 环位 k 的映射在 BanquetContact.seatRingOrder()（单一真值）。 */
+    return seatRingOrder().map(ringSpot);
 }
 
 /** 主位（环位 k=0）的落点：**椅子空着**，哥伦比娅站在它后面切蛋糕。 */
@@ -587,35 +554,79 @@ function fitChairsToNpc(scene: THREE.Scene, root: THREE.Group): {
 
 function cakeEnvelope(
     root: THREE.Object3D, yBand: number | null, dy = 0.12,
-): { rx: number; rz: number; n: number } {
+    skip?: (v: THREE.Vector3) => boolean,
+): { rx: number; rz: number; n: number; cx: number; cz: number; hx: number; hz: number } {
     const parentInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
     const m = new THREE.Matrix4();
     const v = new THREE.Vector3();
     let rx = 0, rz = 0, n = 0;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     root.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
         const p = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
         if (!p) return;
-        if (yBand !== null && Math.abs(o.position.y - yBand) > dy * 2) {
-            /* 先做一层便宜的粗糙剔除：该网格原点离薄层太远就不扫它的顶点。 */
-            if (Math.abs(o.position.y - yBand) > dy + 0.5) return;
-        }
+        /* 蛋糕各网格原点都在 0：不能再按 `o.position.y` 做薄层剔除（高层的会整块被跳掉）。 */
         m.multiplyMatrices(parentInv, mesh.matrixWorld);
         for (let i = 0; i < p.count; i++) {
             v.fromBufferAttribute(p, i).applyMatrix4(m);
             if (yBand !== null && Math.abs(v.y - yBand) > dy) continue;
+            if (skip && skip(v)) continue;
             rx = Math.max(rx, Math.abs(v.x));
             rz = Math.max(rz, Math.abs(v.z));
+            if (v.x < minX) minX = v.x;
+            if (v.x > maxX) maxX = v.x;
+            if (v.z < minZ) minZ = v.z;
+            if (v.z > maxZ) maxZ = v.z;
             n++;
         }
     });
-    return { rx, rz, n };
+    return {
+        rx, rz, n,
+        cx: n ? (minX + maxX) / 2 : 0,
+        cz: n ? (minZ + maxZ) / 2 : 0,
+        hx: n ? (maxX - minX) / 2 : 0,
+        hz: n ? (maxZ - minZ) / 2 : 0,
+    };
+}
+
+/** 单层实测：返回中心 + 半轴（用 hx/hz，不含整块底托侧件）。 */
+function cakeLayer(
+    c: THREE.Object3D, yBand: number, dy: number,
+    skip?: (v: THREE.Vector3) => boolean,
+): LayerEnv | null {
+    const e = cakeEnvelope(c, yBand, dy, skip);
+    if (!(e.n > 0) || !(e.hx > 0) || !(e.hz > 0)) return null;
+    return { cx: e.cx, cz: e.cz, rx: e.hx, rz: e.hz };
+}
+
+/** 花丝用的各层包络（y 带取实测值；底托沿排除左侧侧件 x < −0.66）。 */
+function measureCakeTiers(c: THREE.Object3D): CakeFiligreeTiers | null {
+    const baseRim = cakeLayer(c, -0.88, 0.035, (v) => v.x < -0.66);
+    const tier1 = cakeLayer(c, -0.45, 0.04);
+    const tier1Low = cakeLayer(c, -0.66, 0.05);
+    const tier1Mid = cakeLayer(c, -0.60, 0.05);
+    const tier1Top = cakeLayer(c, -0.33, 0.03);
+    const tier2 = cakeLayer(c, 0.12, 0.04);
+    const tier2Low = cakeLayer(c, 0.04, 0.04);
+    const tier2Top = cakeLayer(c, 0.42, 0.03);
+    const tier3 = cakeLayer(c, 0.82, 0.05);
+    const tier3Low = cakeLayer(c, 0.66, 0.04);
+    if (!baseRim || !tier1 || !tier2 || !tier3) return null;
+    return {
+        baseRim, tier1, tier2, tier3,
+        tier1Low: tier1Low ?? undefined,
+        tier1Mid: tier1Mid ?? undefined,
+        tier1Top: tier1Top ?? undefined,
+        tier2Low: tier2Low ?? undefined,
+        tier2Top: tier2Top ?? undefined,
+        tier3Low: tier3Low ?? undefined,
+    };
 }
 
 function crateredCap(radius: number, seg = 96): THREE.BufferGeometry {
     const geo = new THREE.SphereGeometry(radius, seg, Math.max(12, Math.round(seg * 0.42)),
-        0, Math.PI * 2, 0, Math.PI * 0.42);
+        0, Math.PI * 2, 0, Math.PI * 0.5);
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const v = new THREE.Vector3();
     /** 环形山表 = 确定性哈希打种子（判据 N 禁 `fract(sin())`，用项目自带的 `hash01`）。 */
@@ -695,121 +706,109 @@ function moonPhaseShape(k: number): THREE.Shape {
 }
 
 function buildMoonDecor(
-    s: number, envTop: { rx: number; rz: number }, envAll: { rx: number; rz: number }, sb: string[],
+    s: number, envTop: { rx: number; rz: number; cx?: number; cz?: number }, envAll: { rx: number; rz: number }, sb: string[],
     cakeEnvelopeOk?: (yBand: number) => { rx: number; rz: number; n: number } | null,
-): THREE.Group {
-    const g = new THREE.Group();
-    g.name = 'banquet_cake_moon';
-    /* 蛋糕局部系：原点在模型 bbox 中心、minY = −0.955 ⇒ 顶面 y = 1.012。 */
-    const TOP_Y = 1.012;
+    tiers?: CakeFiligreeTiers | null,
+    sharedMat?: THREE.MeshStandardMaterial,
+): { mesh: THREE.Mesh; triangles: number; filigreeTris: number; crownTris: number } | null {
+    const b = new DecorGeometryBuilder();
+    /* 蛋糕局部系（= GLB 模型局部系）：原点在模型 bbox 中心、minY = −0.955。
+     * ⚠️ 本体 clone 落位时还要 `position.y = CAKE_LIFT_Y * s` 才坐到桌面；装饰几何与
+     *  本体同一局部系，所以 merged 也必须补同样的 lift（见末尾），否则整体沉 0.955·s
+     *  （V14 实拍：月牙陷在第二层立柱里、花丝埋进模型、黑环卡在底层）。 */
     const mean = (a: number, b: number) => (a + b) / 2;
-    const topR = mean(envTop.rx, envTop.rz);
+    const tcx = envTop.cx ?? 0;
+    const tcz = envTop.cz ?? 0;
 
-    /* ① 月面顶盖：半球帽**坐在顶面上**，半径 = 最上一层轮廓 × 0.72。
-     *  `crateredCap` 生成的是上半球帽，帽底圆落在 `position.y`，所以这里就是「扣在
-     *  蛋糕顶上」，不会被奶油吃掉（第二版按底层半径铺、还埋进 y 里 ⇒ 全看不见）。 */
-    const capR = topR * 0.72;
-    const moonMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0.58, 0.57, 0.53),   // 月壤灰，**明显**深于奶油白
-        roughness: 0.97, metalness: 0,
-        vertexColors: true,                        // 环形山凹陷由顶点色压暗（见 crateredCap）
-    });
-    const cap = new THREE.Mesh(crateredCap(capR), moonMat);
-    cap.name = 'moon_cap';
-    cap.position.y = TOP_Y - 0.004;                 // 压 4 mm 进奶油，避免悬空缝
-    g.add(cap);
+    /* 顶冠布局（cakeCrownLayout）：月面帽底圈坐在**顶层上表面** CAKE_TOP_FACE_Y=0.955
+     * （真实 GLB 实测；1.012 只是顶饰小柱尖），月牙最低点高于帽顶 0.12R，冠星在月牙凹口。 */
+    const crown = cakeCrownLayout(envTop.rx, envTop.rz);
+    const { capR, capY, crownY, crescentR: CR } = crown;
 
-    /* ② 月牙：浮在顶面**左侧、同高**，竖起来（面朝镜头），从正面看是「月亮托着蛋糕顶」。 */
-    const CR = capR * 0.92;
+    /* ① 月面顶盖：上半球帽（crateredCap θ=π/2，底圈落在 position.y），半径 = 最上层轮廓 × 0.72。 */
+    b.addGeometry(
+        crateredCap(capR),
+        new THREE.Matrix4().makeTranslation(tcx, capY, tcz),
+        [0.58, 0.57, 0.53],
+        true,
+    );
+
+    /* ② 月牙冠：顶层中心上方、面向主位（局部 +x），成为可辨弯月轮廓。 */
     const crescent = new THREE.Shape();
     crescent.absarc(0, 0, CR, Math.PI * 0.5, Math.PI * 1.5, false);
     crescent.absarc(CR * 0.34, 0, CR * 0.88, Math.PI * 1.5, Math.PI * 0.5, true);
     crescent.closePath();
+    const depth = CR * 0.15;
     const cresGeo = new THREE.ExtrudeGeometry(crescent, {
-        depth: CR * 0.15, bevelEnabled: true, bevelSize: CR * 0.03,
-        bevelThickness: CR * 0.03, bevelSegments: 2, curveSegments: 48,
+        depth, bevelEnabled: true, bevelSize: CR * 0.03, bevelThickness: CR * 0.03,
+        bevelSegments: 1, curveSegments: 24,
     });
-    const cresMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0.70, 0.68, 0.62), roughness: 0.9, metalness: 0.03,
-    });
-    const cres = new THREE.Mesh(cresGeo, cresMat);
-    cres.name = 'moon_crescent';
-    /* 局部 −z 是镜头那一侧。放在顶盖**前方（−z）偏左**：顶层有一圈立柱，
-     *  挂在正侧方会被柱子挡掉；朝镜头前方才能整块露出来，且上半截高出顶盖形成轮廓。 */
-    cres.position.set(-capR * 0.55, TOP_Y + capR * 0.42, -capR * 1.30);
-    cres.rotation.y = -0.20;
-    g.add(cres);
+    const cresM = new THREE.Matrix4().makeRotationY(Math.PI / 2);
+    cresM.setPosition(tcx, crownY, tcz);
+    cresM.multiply(new THREE.Matrix4().makeTranslation(0, 0, -depth * 0.5));
+    b.addGeometry(cresGeo, cresM, [0.84, 0.78, 0.64]);
 
-    /* ③ 月相环带：8 枚月相徽**绕中层最宽腰围一圈**，做成「月亮腰带」。
-     *  ⚠️ 两个踩过的位置坑：
-     *   · 挂底层半径（第二版）⇒ 三层蛋糕是收腰宝塔，徽章全埋进体里；
-     *   · 挂顶层半径（第三版）⇒ 徽章挤在顶层小圆盘上、还被顶层的**立柱**挡掉一半，
-     *     出图里只剩几片灰影（实测 A/B 图：8 枚只看得见 3 枚，且与奶油裱花抢位）。
-     *  ⇒ 取「整块蛋糕最宽处（envAll）× 1.06」放到奶油裱花**外侧**、y 落在中层腰线上，
-     *     再加一圈深色薄环当"月亮轨道"，让这圈徽章读成一个整体而不是散点。 */
-    /* 腰带所在薄层的实测轮廓（局部系 y≈0.30 ⇒ rx 0.5253 / rz 0.4984 / n 7366）。
-     * ⚠️ 别用 `envAll`（整块最大半径 1.1664）当环半径 —— 那是底座外沿，环会飘在
-     *  蛋糕外面一圈，出图里像一只悬浮的呼啦圈（实测第二版就是这样）。 */
-    /* ⚠️ 第二十六轮 T1-I4 修：`cakeEnvelopeOk` 的形参是**可选**的
-     *  （见 `:694  cakeEnvelopeOk?: (yBand: number) => …`），这里却直接调
-     *  ⇒ 调用方不传就是 `TypeError: cakeEnvelopeOk is not a function`，
-     *  整个蛋糕装饰构建中断（被外层 try/catch 吞掉就只剩一个没装饰的蛋糕）。
-     *  改成可选链；`??` 的兜底本来就在，语义不变。 */
+    /* ③ 月相环带：8 枚月相徽 + 深色细轨道环，贴在**第二层（中层）外壁上部**。
+     *  ⚠️ 位置坑：挂底层半径会被埋；×1.24 大圈/挂在 y=0.615（层间空洞）会变成一圈
+     *  悬空的黑环（V14 实拍底层那道黑环就是它沉到下层顶沿后露出来的）。
+     *  ⇒ moonBandLayout：y=MOON_BAND_Y(0.36) 在中层墙面 [-0.10, 0.45] 内，
+     *  半径 = 中层实测最大半轴 + 净空，环心跟随中层中心；徽章面朝外。 */
     const envMid = cakeEnvelopeOk?.(0.30) ?? { rx: mean(envAll.rx, envAll.rz), rz: mean(envAll.rx, envAll.rz), n: 0 };
-    const midR = mean(envMid.rx, envMid.rz);
-    /* 实测剖面对照（探针逐层扫描 8440 个蛋糕顶点，局部系最大半径 / m）：
-     *   y 0.00 → 0.9824（底座，最宽）
-     *   y 0.15 → 0.9059
-     *   y 0.30 → 0.5389  ← 中层腰
-     *   y 0.45 → 0.5433  ← 中层最宽（腰带就挂这层）
-     *   y 0.60 → 空洞（层间台阶）
-     *   y 0.75 → 0.3881  顶层
-     *   y 1.00 → 0.4159  顶面
-     * ⚠️ 前几版的错误：把徽章挂在 0.543（≈ 中层自身半径 0.5389）上，只比壁面外
-     *  1.8 cm —— 那是奶油裱花的厚度，整圈被吃掉，出图里什么都看不见。
-     *  腰带必须**明显离开壁面**才读得出来，但也不能太远（试过 ×1.42 ⇒ 徽章大得像
-     *  套在蛋糕外面的呼啦圈，和蛋糕脱开）。取 ×1.24 ≈ 0.674，离壁 13 cm，正好在
-     *  裱花之外、又还贴着蛋糕。徽章尺寸同步收小到 phaseR = midR × 0.20。 */
-    const bandR = midR * 1.24;
-    const bandY = 0.615;
-    const phaseR = midR * 0.20;
+    const band = moonBandLayout(tiers, envMid);
+    const bandR = band.radius;
+    const bandY = band.y;
+    const phaseR = band.phaseR;
+    const bx = band.cx;
+    const bz = band.cz;
 
-    /* 轨道环：一圈很薄的深色环带，给月相徽一个共同基线（自发光 0）。 */
+    /* 轨道环：深色细环（顶点色，合并进同一批）。 */
     const ringGeo = new THREE.TorusGeometry(bandR, phaseR * 0.085, 8, 128);
     ringGeo.rotateX(Math.PI / 2);
-    const ringMat = new THREE.MeshStandardMaterial({
-        /* 深月岩：夜场只有一盏冷方向光，颜色必须压得很深才读得出「暗」，否则会
-         * 被高光洗成浅灰（实测第一版 `0.30` 在出图里是一圈发亮的白环）。 */
-        color: new THREE.Color(0.11, 0.11, 0.13), roughness: 0.99, metalness: 0,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.name = 'moon_band';
-    ring.position.y = bandY;
-    g.add(ring);
+    b.addGeometry(ringGeo, new THREE.Matrix4().makeTranslation(bx, bandY, bz), [0.11, 0.11, 0.13]);
 
     for (let i = 0; i < 8; i++) {
         const k = (i + 1) / 9;                     // 0.111 … 0.889，避开 k=0/1 的退化细条
         const geo = new THREE.ShapeGeometry(moonPhaseShape(k), 24);
         geo.scale(phaseR * 2, phaseR * 2, 1);      // `moonPhaseShape` 用的是 R=0.5
-        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-            /* 深月岩 + 双面：正面朝外，远侧那几枚也能从背面读出来。 */
-            color: new THREE.Color(0.12, 0.12, 0.14), roughness: 0.99, metalness: 0, side: THREE.DoubleSide,
-        }));
         const a = (i / 8) * Math.PI * 2;
-        m.position.set(Math.sin(a) * bandR, bandY, Math.cos(a) * bandR);
-        m.rotation.y = a;
-        m.name = `moon_phase_${i}`;
-        g.add(m);
+        const m = new THREE.Matrix4().makeRotationY(a);
+        m.setPosition(bx + Math.sin(a) * bandR, bandY, bz + Math.cos(a) * bandR);
+        b.addGeometry(geo, m, [0.12, 0.12, 0.14]);
     }
-    sb.push(`[banquet] 月亮：顶盖 r=${capR.toFixed(3)} @y=${TOP_Y.toFixed(3)}（顶层实测轮廓 `
+    /* ④ 新增蛋糕花丝（浅金新月 / 冰蓝水滴 / 珍珠串 / 金边），与月相同一批。 */
+    let filigreeTris = 0;
+    if (tiers) {
+        const f = buildCakeFiligreeGeometry({ tiers, topY: CAKE_MODEL_TOP_Y, baseY: CAKE_MIN_Y });
+        if (f) {
+            b.appendGeometry(f.geometry);
+            filigreeTris = f.triangles;
+        }
+    }
+    /* ⑤ 顶冠星芒：嵌在月牙凹口，面向主位。 */
+    const star = buildCrownStarGeometry({
+        x: tcx, y: crown.starY, z: tcz, r: crown.starR,
+        depth: crown.starDepth, yaw: Math.PI / 2, offsetX: crown.starOffsetX,
+    });
+    const crownTris = star?.triangles ?? 0;
+    if (star) b.appendGeometry(star.geometry);
+    const merged = new THREE.Mesh(b.toGeometry(), sharedMat ?? createDecorMaterial());
+    merged.name = 'banquet_cake_moon';
+    merged.scale.setScalar(s);
+    /* ★ 与本体 clone 同一落位（c.position.y = CAKE_LIFT_Y * s）：装饰只缩放一次、只抬升一次。
+     *  只加 scale 不加 lift ⇒ 装饰比蛋糕低 0.955·s（V14 实拍错位）。 */
+    merged.position.y = CAKE_LIFT_Y * s;
+    merged.castShadow = false;
+    merged.receiveShadow = false;
+    sb.push(`[banquet] 月亮：顶盖 r=${capR.toFixed(3)} @y=${capY.toFixed(3)}（帽底坐顶层顶面 `
+        + `${CAKE_TOP_FACE_Y.toFixed(3)}；顶层实测轮廓 `
         + `${envTop.rx.toFixed(3)}×${envTop.rz.toFixed(3)}；整块 ${envAll.rx.toFixed(3)}×${envAll.rz.toFixed(3)}）、`
-        + `月牙 R=${CR.toFixed(3)} @(-${(capR * 0.55).toFixed(3)}, ${(TOP_Y + capR * 0.42).toFixed(3)}, -${(capR * 1.30).toFixed(3)})、`
-        + `月相徽 8 枚 @r=${bandR.toFixed(3)}/y=${bandY.toFixed(3)}（含轨道环）、`
+        + `月牙冠 R=${CR.toFixed(3)} @(${tcx.toFixed(3)}, ${crownY.toFixed(3)}, ${tcz.toFixed(3)}) 朝主位 +x、`
+        + `月相徽 8 枚 @r=${bandR.toFixed(3)}/y=${bandY.toFixed(3)}（贴中层外壁，含轨道环）、`
         + `环形山 ${Math.max(8, Math.round(34 * MOON_CRATERS))} 个（几何凹陷 + 顶点色，非贴图）`
-        + `、**自发光 0**（emissive=#000000，明暗只来自方向光与顶点色）`);
-    /* 缩放 s：上面的数字都是「蛋糕局部系」的米，和蛋糕本体完全同一套。 */
-    g.scale.setScalar(s);
-    return g;
+        + `、**自发光 0**（emissive=#000000）｜合批 1 draw（原 11 件合并；`
+        + `新增花丝 ${filigreeTris} tris + 顶冠星芒 ${crownTris} tris，共 ${b.triangles} tris）`
+        + `｜落位 scale=${s.toFixed(3)} + y=${(CAKE_LIFT_Y * s).toFixed(3)}`);
+    return { mesh: merged, triangles: b.triangles, filigreeTris, crownTris };
 }
 
 async function buildBanquet(sb: string[]): Promise<THREE.Group> {
@@ -875,6 +874,15 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
                 }
             });
         }
+        /* ★ 默认暖意（纯材质，无动态灯）：轻暖色 × baseColor + 极克制暖色自发光。
+         *   不带任何 PointLight ⇒ 不触发着色器重编译，也不增加 draw call；
+         *   只作用在蛋糕模板材质上，不改亮度档、桌椅阴影或其他场景。 */
+        if (WARM.material) {
+            const nWarm = applyCakeWarmth(cakeTpl, CAKE_WARM_EMISSIVE);
+            const nGold = applyCakeCandlelight(cakeTpl, true);
+            sb.push(`[banquet] 蛋糕暖意 ×${nWarm} 材质（暖色乘色 + 自发光 ${CAKE_WARM_EMISSIVE}；`
+                + `烛光金暖 ×${nGold} 奶油/粉层材质；默认不建点光）`);
+        }
         const c = cakeTpl.clone(true);
         /* ⚠️ 踩坑（第十轮 t4 实测）：`clone(true)` 进来的网格**没有 matrixWorld**，
          *  `Box3.setFromObject()` 会按 `matrixWorld`（还停在单位阵）量体积 ⇒ 量出的是
@@ -884,9 +892,12 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
         /* 模型原始 bbox：1.927(x) × 1.967(y) × 1.490(z)，**minY = −0.955**（不是 0！）。
          * ⇒ 先按目标总高等比缩放，再把「底部」抬到桌面：`position.y = −minY × s`
          *   = 0.955 × s。忘了这一步蛋糕会**陷进桌面 0.75 m**（只露出顶上一层）。 */
-        const s = CAKE_H / 1.967;
-        c.scale.setScalar(s);
-        c.position.y = 0.955 * s;
+        /* 与装饰共用 cakePlacement：scale = CAKE_H / CAKE_MODEL_H，lift = CAKE_LIFT_Y * scale。
+         * 装饰 mesh（banquet_cake_moon）在 buildMoonDecor 里套**同一组** scale + lift。 */
+        const placed = cakePlacement(CAKE_H);
+        const s = placed.scale;
+        c.scale.setScalar(placed.scale);
+        c.position.y = placed.liftY;
         /* 落位后重算一次 matrixWorld —— `cakeEnvelope()` 靠它把顶点从烘焙空间换算到
          * 「蛋糕局部系（原点=桌面中心）」，这里量出来的数直接用给月亮装饰。 */
         c.updateMatrixWorld(true);
@@ -908,6 +919,9 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
             if (e.n > 0 && e.rx > 0 && e.rz > 0) { envTop = e; break; }
         }
         if (!(envTop.rx > 0 && envTop.rz > 0)) envTop = envAll;
+        const tiers = measureCakeTiers(c);
+        const decorMat = createDecorMaterial();
+        let moonTris = 0, filigreeTris = 0, crownTris = 0;
         const g = new THREE.Group();
         g.add(c);
         const [wx, wz] = toWorld(0, 0, BANQUET_YAW);
@@ -916,7 +930,7 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
         g.name = 'banquet_cake';
         root.add(g);
         sb.push(`[banquet] 蛋糕 ${CAKE_H} m 高（水平 ${(1.927 * s).toFixed(2)} × ${(1.490 * s).toFixed(2)} m`
-            + `、底面抬 ${(0.955 * s).toFixed(3)} m、顶到离地 ${(y0 + TABLE_H + CAKE_H).toFixed(2)} m`
+            + `、底面抬 ${placed.liftY.toFixed(3)} m、顶到离地 ${(y0 + TABLE_H + CAKE_H).toFixed(2)} m`
             + `、配色 ${CAKE_COOL ? '冷白（?cakecool=1）' : '原粉白'}）`);
         /* ★ 第十轮 t4：月亮装饰层（月面顶盖 + 月牙托架 + 月相环带）。
          *  挂在同一个 `banquet_cake` 组下 ⇒ 随蛋糕一起平移/转向/缩放，
@@ -927,7 +941,39 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
                 const e = cakeEnvelope(c, yBand);
                 return e.n > 0 && e.rx > 0 ? e : null;
             };
-            g.add(buildMoonDecor(s, envTop, envAll, sb, envAt));
+            const moon = buildMoonDecor(s, envTop, envAll, sb, envAt, tiers, decorMat);
+            if (moon) {
+                g.add(moon.mesh);
+                moonTris = moon.triangles;
+                filigreeTris = moon.filigreeTris;
+                crownTris = moon.crownTris;
+            }
+        }
+        /* 桌面镶嵌：蛋糕座周围的细星轨/花瓣放射/金蓝窄边，独立 1 draw，与月相共享材质。
+         *  `?bmoon=0` 只退回蛋糕本体（月相+花丝不生成）；桌面镶嵌仍在（不动 bmoon 语义）。 */
+        {
+            const baseR = tiers ? Math.max(tiers.baseRim.rx, tiers.baseRim.rz) * s : 0.62;
+            const innerR = Math.max(0.55, baseR + 0.055);
+            const outerR = Math.min(TABLE_R * 0.56, 0.98 * FOOD_K - 0.085);
+            const inlay = buildTabletopInlayGeometry({ tableR: TABLE_R, innerR, outerR });
+            if (inlay) {
+                const im = new THREE.Mesh(inlay.geometry, decorMat);
+                im.name = 'banquet_table_inlay';
+                im.position.set(BANQUET_X, y0 + TABLE_H + TABLETOP_INLAY_LIFT, BANQUET_Z);
+                im.rotation.y = BANQUET_YAW;
+                im.castShadow = false;
+                im.receiveShadow = false;
+                root.add(im);
+                root.userData.banquetDecor = {
+                    moonTris, filigreeTris, crownTris,
+                    inlayTris: inlay.triangles,
+                    scaledFiligree: true,
+                    decorDraws: MOON_ON ? 2 : 1,
+                    addedDraws: 1,
+                };
+                sb.push(`[banquet] 桌面镶嵌 ${inlay.triangles} tris @r ${innerR.toFixed(3)}~${outerR.toFixed(3)} m`
+                    + `（1 draw，共享月相材质；无透明/无灯；花丝 ${filigreeTris}+星芒 ${crownTris} tris）`);
+            }
         }
         /* ?bmoondbg=1 临时诊断：在蛋糕正上方 3 m 放一颗红球。看不清 = 场景源不是这份。 */
         if (QNUM('bmoondbg', 0)! > 0) {
@@ -945,6 +991,13 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
     /* ── ③ 零食 / 饮料 / 果盘 ───────────────────────────────────────────── */
     if (FOOD_ON) {
         const cache: Record<string, THREE.Group | null> = {};
+        const flameTpl: Record<string, CandleFlamePoint[]> = {};
+        /** ③ 摆件分组（供摆完后按 geometry+material 做静态 InstancedMesh 合批）。 */
+        const propGroups: THREE.Group[] = [];
+        const glowCandles: {
+            x: number; y: number; z: number; flames: CandleFlamePoint[];
+        }[] = [];
+        const glowPlates: CandleGlowPlate[] = [];
         let n = 0;
         for (const it of LAYOUT) {
             if (!(it.key in cache)) {
@@ -955,6 +1008,12 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
             /* 烛火：蜡烛整件（蜡体 + 火苗）走同一份贴图，`EMIS` 再乘 2.4 ⇒ 夜里
              * 桌心那一圈蜡烛才读得出「在亮」（用户要求「保留现有烛火 emissive」）。 */
             prepMaterials(t, it.key.startsWith('candle') ? EMIS * 2.4 : EMIS);
+            if (WARM.material && it.key === 'candle_brass') {
+                /* 只提亮名字含 flame 的材质（蜡体不动）；同时从模板几何里取真实火苗
+                 * 中心，供后续香槟金柔光贴片定位（不虚构位置）。 */
+                warmCandleFlameMaterials(t, EMIS * 2.4);
+                if (!flameTpl[it.key]) flameTpl[it.key] = findFlameLocalPoints(t);
+            }
 
             /* 同一件素材被摆多次 ⇒ 每摆一次都要 `clone`，否则后一次会改掉前一次的
              * `scale` / `position`（`Object3D` 只有一份变换）。 */
@@ -973,9 +1032,63 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
                 g.rotation.y = it.rot ?? hash01(it.x * 100, lz * 100, 31) * Math.PI * 2;
                 g.name = `banquet_${it.key}_${n++}`;
                 root.add(g);
+                propGroups.push(g);
+                if (WARM.material && it.key === 'candle_brass') {
+                    const sc = it.h / nh(it.key);
+                    const cs = Math.cos(g.rotation.y), sn = Math.sin(g.rotation.y);
+                    const flames: CandleFlamePoint[] = (flameTpl[it.key] ?? []).map((p) => ({
+                        x: g.position.x + (p.x * cs + p.z * sn) * sc,
+                        y: g.position.y + p.y * sc,
+                        z: g.position.z + (-p.x * sn + p.z * cs) * sc,
+                    }));
+                    glowCandles.push({ x: g.position.x, y: g.position.y, z: g.position.z, flames });
+                } else if (WARM.material && it.key === 'plate_carved') {
+                    glowPlates.push({ x: g.position.x, y: g.position.y + it.h, z: g.position.z });
+                }
             }
         }
+        /* ── ③ 静态重复件合批（`?binst=0` 回退）─────────────────────────────
+         * 同素材多次 clone 的 Mesh 共享 geometry + material；摆位全部完成后以 root
+         * 局部矩阵烘焙成 InstancedMesh（每组 1 draw），原 Mesh 隐藏保留分组名。
+         * 仅合批不透明重复件；透明/特殊材质、非静态、负缩放、单件原样保留。 */
+        if (propGroups.length) {
+            const inst = batchBanquetInstances(root, { groups: propGroups, enabled: INSTANCED });
+            sb.push(INSTANCED
+                ? `[banquet] ③ 静态合批：${inst.batchedMeshes} 件不透明重复件 → ${inst.instancedCount} 个 InstancedMesh`
+                    + `（省 ${inst.savedDraws} draw；跳过 ${inst.skipped.length} 件：单件/透明/特殊材质/非静态/负缩放）`
+                : '[banquet] ③ 静态合批已关（?binst=0），保持逐件 draw');
+        }
         sb.push(`[banquet] 桌面陈设 ${n} 件（${new Set(LAYOUT.map((i) => i.key)).size} 种素材）`);
+        /* ── 香槟金烛光：桌面/盘子光池 + 真实火苗十字柔光，全部合批 1 个 Mesh（1 draw）。
+         *    只加色、不写深度、depthTest 保留遮挡；不建任何 PointLight/阴影/后处理。
+         *    `?bwarm=0`（WARM.material=false）时整段不执行，保持原材质基准。 */
+        if (WARM.material && glowCandles.length) {
+            const patches = planCandleGlow({
+                candles: glowCandles,
+                plates: glowPlates,
+                tabletopY: y0 + TABLE_H,
+            });
+            const glow = createCandleGlow(patches);
+            if (glow) {
+                root.add(glow);
+                if (FLICKER_ON) {
+                    const flicker = createCandleFlicker(glow, { freezeTime: T_FREEZE });
+                    if (flicker) {
+                        root.userData.banquetCandleFlicker = flicker;
+                        sb.push(`[banquet] 烛光微动：${flicker.candleCount} 组异相`
+                            + `（焰晕 ±8% / 光池 ±5%，基准 ×${flicker.gain.toFixed(2)}）`
+                            + `；${T_FREEZE !== null ? `?tfreeze=${T_FREEZE} 定格` : '≤30 Hz 更新'}`
+                            + '；?bflicker=0 还原原静态');
+                    }
+                }
+                sb.push(`[banquet] 香槟金烛光：${glowCandles.length} 支蜡烛（`
+                    + `${glowCandles.reduce((a, c) => a + c.flames.length, 0)} 个真实火苗）· `
+                    + `${patches.length} 片加色贴片合批 1 draw（桌面光池 `
+                    + `${patches.filter((p) => p.kind === 'table').length} + 盘面 `
+                    + `${patches.filter((p) => p.kind === 'plate').length} + 火苗柔光 `
+                    + `${patches.filter((p) => p.kind === 'halo').length}；无点光/阴影）`);
+            }
+        }
     }
 
     /* ── ④ 椅子（`?bchair=1`，缺省摆）────────────────────────────────── */
@@ -984,10 +1097,11 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
          *   「所有 NPC 是坐姿，而唯独哥伦比娅本人**没有椅子**，是**站着**的，
          *     留出的是**中央主位**给哥伦比娅切蛋糕用。」
          * ⇒ 她本人不坐，但 2026-10-20 Lead 批复补一条：**主位那把椅子要摆**，
-         *   否则整环 16 位缺一把、看着像漏了人。所以 `seatSpots()` 现在返回 16 席
-         *   （前 15 席给 NPC，第 16 席 = 主位 k=0，椅子空着）。
+         *   否则整环缺一把、看着像漏了人。所以 `seatSpots()` 返回 15 席
+         *   （索引 0..13 = 14 位 NPC，索引 14 = 主位 k=0，椅子空着）。
          *   哥伦比娅仍站在它后面 1.27 m 的 `CAKE_STAND_XZ = [0, −10]` 切蛋糕。 */
         const seats = seatSpots();
+        const prepped = new Set<string>();
         let nc = 0;
         let minY = Infinity, maxY = -Infinity;
         for (let i = 0; i < seats.length; i++) {
@@ -998,7 +1112,13 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
             const url = `${CHAIR_DIR}/${key}.glb`;
             const t = await getAsset(loader, url, sb);   // 自带缓存，同款只 load 一次
             if (!t) continue;
-            prepMaterials(t, EMIS);
+            /* 模板材质被所有椅子共享 ⇒ 每款只做一次「道具自发光 + 白椅压暗」，
+             * 否则每次循环都乘一次色，白椅会越乘越暗。 */
+            if (!prepped.has(key)) {
+                prepMaterials(t, EMIS);
+                toneChairMaterials(t);
+                prepped.add(key);
+            }
             const c = t.clone(true);
             /* ★ 按**坐面高**缩放，不再按总高：`scale = 目标坐面高 / 该款坐面比例`。
              * 这样换款也不会出现「凳子座面 0.92 m、餐椅 0.43 m」的错位。
@@ -1012,13 +1132,11 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
              * 渲染，也不会被 clone 到别处）。 */
             g.userData.chairInner = c;
             g.userData.seatFrac = seatFrac;
-            /* 椅子摆在「人的位置」往**桌心反方向**退 `CHAIR_BACK` 米 —— 座位点
-             * 是人站的位置（离桌沿 `SEAT_D`），椅子要再退一点才不与人重叠。 */
-            const yaw = sp.yaw;                       // 该席面朝桌心
-            const bx = -Math.sin(yaw) * CHAIR_BACK;   // 面朝 (sin yaw, cos yaw) ⇒ 退是取负
-            const bz = -Math.cos(yaw) * CHAIR_BACK;
-            const cx = sp.x + bx;
-            const cz = sp.z + bz;
+            /* 椅子位置/朝向：与座位点同一公式（`chairSpotAt`），沿桌心射线退 `CHAIR_BACK`，
+             * 再叠该款的朝向补偿；`?bchairback` 仍是唯一位移旋钮。 */
+            const mp = chairSpotAt(sp, CHAIR_BACK);
+            const cx = mp.x;
+            const cz = mp.z;
             /* ★ 椅子脚踩**该席自己的地形高度**，不是桌心 footprint 的最高点。
              * 旧代码用 `y0`（桌子 footprint 上取最高点 0.342），会场地面高低差
              * 0.05~0.09 m ⇒ 边缘几席的椅子脚离地悬空（用户反馈里「部分悬空」）。
@@ -1026,9 +1144,7 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
              * 用同一个地面，否则人和椅子会一高一低。 */
             const gy = worldHeightCPU(cx, cz);
             g.position.set(cx, gy, cz);
-            /* 椅子也要面朝桌心：`yaw = 0` 面朝 +Z，对准 (dx,dz) 取 `atan2(dx,dz)`
-             * （`seatSpots()` 已经按「朝桌心」给好了，这里只管加该款的朝向补偿）。 */
-            g.rotation.y = yaw + (CHAIR_YAW_FIX[key] ?? 0);
+            g.rotation.y = mp.yaw + (CHAIR_YAW_FIX[key] ?? 0);
             g.name = `banquet_chair_${i}`;
             root.add(g);
             minY = Math.min(minY, gy);
@@ -1040,6 +1156,45 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
             + `｜席面地形 y ${minY.toFixed(3)}~${maxY.toFixed(3)}`);
     }
 
+    /* ── ⑤ 蛋糕点光：默认**完全不创建**（连 0 强度灯也不留），只有显式
+     *   ?bwarm=<正数> 才建 1 盏不投影的调试点光（旧行为，进 feast 会重编译，勿带默认开）── */
+    const wl = createOptionalCakeWarmLight({
+        x: BANQUET_X,
+        y: y0 + TABLE_H + CAKE_H * 0.62,
+        z: BANQUET_Z - 0.55,
+    }, WARM.lightK);
+    if (wl) {
+        root.add(wl);
+        sb.push(`[banquet] 蛋糕暖光调试 ×${WARM.lightK}（点光 i=${wl.intensity.toFixed(2)}`
+            + `、距离 ${wl.distance.toFixed(1)} m、不投影；仅 ?bwarm= 正值）`);
+    }
+
+    /* ── ⑥ 接触影：所有片合并进 1 个 InstancedMesh（1 次 draw call）───────── */
+    contactCount = 0;
+    if (CONTACT_ON) {
+        const blobs = planContactShadows({
+            cx: BANQUET_X,
+            cz: BANQUET_Z,
+            tableR: TABLE_R,
+            tabletopY: y0 + TABLE_H,
+            foodK: FOOD_K,
+            yaw: BANQUET_YAW,
+            cakeH: CAKE_H,
+            seats: seatSpots(),
+            chairBack: CHAIR_BACK,
+            hasFood: FOOD_ON,
+            hasCake: !!cakeTpl,
+            groundAt: worldHeightCPU,
+            layout: LAYOUT,
+        });
+        const shadows = createContactShadows(blobs);
+        if (shadows) {
+            root.add(shadows);
+            contactCount = blobs.length;
+            sb.push(`[banquet] 接触影 ${blobs.length} 片合批为 1 个 InstancedMesh（无投影、1 draw call）`);
+        }
+    }
+
     root.updateMatrixWorld(true);
     return root;
 }
@@ -1049,7 +1204,10 @@ async function buildBanquet(sb: string[]): Promise<THREE.Group> {
  * ════════════════════════════════════════════════════════════════════════════ */
 export function Banquet({ visible = true }: { visible?: boolean }) {
     const [group, setGroup] = useState<THREE.Group | null>(null);
-    const nearFeast = useGameStore2(s=>s.delivered.length >= QUESTS.length-2);
+    /* CPU 预加载时机：已交付约一半（13 单时为 6 单）就读取并构建隐藏 GLB，给串行
+     * 加载留足时间；不与开局争资源。GPU 零图元预热仍等 11 单（见下方 useFrame），
+     * visible 与碰撞的显示条件不变。 */
+    const nearFeast = useGameStore2(s => s.delivered.length >= Math.floor(QUESTS.length / 2));
     const prepare = visible || nearFeast || DEBUG;
     const scene = useThree((s) => s.scene);
 
@@ -1141,7 +1299,14 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
         let cancelled = false;
         const sb: string[] = [];
         buildBanquet(sb).then((g) => {
-            if (cancelled) return;
+            /* StrictMode 的「挂载→清理→再挂载」不会丢这里：group 是异步建的，若这轮
+             * 构建已被取消，只释放本组件新增的烛光贴片，不碰共享 GLB 缓存，也不在
+             * useEffect cleanup 里 dispose（那会被 StrictMode 立刻清掉在用网格）。 */
+            if (cancelled) {
+                disposeCandleGlow(g);
+                disposeBanquetInstances(g);
+                return;
+            }
             sb.forEach((s) => console.log(s));
             setGroup(g);
         }).catch((e) => {
@@ -1150,48 +1315,129 @@ export function Banquet({ visible = true }: { visible?: boolean }) {
         return () => { cancelled = true; };
     }, [prepare, group]);
 
+    /* ── 首绘预热（P1）────────────────────────────────────────────────────
+     * 时机区分：CPU 加载/构建（上面的 `nearFeast`）在已交约一半（13 单为 6 单）就
+     * 开始；这里的 GPU 零图元预热仍只在已交 11 项（`QUESTS.length - 2`）、宴会尚未
+     * 显示时启动，与座位/角色预热（<11 项时那一组）错开，避免撞车。
+     * 桌子在 `visible=false` 时已建好并合批。这时每帧最多挑 1 个
+     * 静态 mesh 临时挂到主 scene，`drawRange=0` 让真实主渲染（PostFX 一次的场景
+     * 渲染）建管线/绑定/贴图，却不出任何像素。只在对话 / 角色静止时每帧
+     * 1 个，移动中降频到每 0.6 s 最多 1 个，避免集中重活。下一帧 / 阶段切换 /
+     * 卸载前由 session 完整还原（父子顺序、本地变换、visible、drawRange、frustum）。
+     * 不提前 mountBanquet / 碰撞，不碰根组 visible，也不调用 compileAsync。
+     * `?bprewarm=0` 时根本不建 session。 */
+    /* 动静判定只用 useFrame 的 camera.position 与上帧坐标差（不读角色，避免把
+     * gameStore.ts 的 enum 依赖带进这个模块的 Node strip-only 加载链）；跟随相机
+     * 快速转镜 / 升空时相机位置也会明显变化，同样会被视为移动而降频。 */
+    const warmRef = useRef<BanquetWarmSession | null>(null);
+    const warmStep = useRef({ x: 0, y: 0, z: 0, t: -1, nextMoveAt: 0 });
+
+    useEffect(() => {
+        if (!PREWARM_ON || !group || !scene) return;
+        const session = createBanquetWarm({ root: group, scene, enabled: true });
+        warmRef.current = session;
+        group.userData.banquetWarm = session.stats;
+        const w = window as unknown as Record<string, unknown>;
+        const probe = () => session.snapshot();
+        w.__banquetWarm = probe;
+        return () => {
+            session.dispose();
+            if (warmRef.current === session) warmRef.current = null;
+            if (group.userData.banquetWarm === session.stats) delete group.userData.banquetWarm;
+            if (w.__banquetWarm === probe) delete w.__banquetWarm;
+        };
+    }, [group, scene]);
+
+    useFrame(({ camera, clock }) => {
+        const session = warmRef.current;
+        if (!session) return;
+        const st = useGameStore2.getState();
+        const enough = st.delivered.length >= QUESTS.length - 2;
+        const stageOk = st.phase !== 'feast' && st.phase !== 'done';
+        if (visible || !enough || !stageOk) {
+            /* 阶段切换 / 参数不再满足：必须在本次 PostFX 之前还原。 */
+            session.restore();
+            return;
+        }
+        const now = clock.elapsedTime;
+        const rec = warmStep.current;
+        const px = camera.position.x, py = camera.position.y, pz = camera.position.z;
+        let moving = false;
+        const dt = now - rec.t;
+        if (rec.t >= 0 && dt > 1e-4) {
+            const dx = px - rec.x, dy = py - rec.y, dz = pz - rec.z;
+            moving = Math.hypot(dx, dy, dz) / dt > 0.15;
+        }
+        rec.x = px;
+        rec.y = py;
+        rec.z = pz;
+        rec.t = now;
+        const uiOpen = st.dialog !== null || st.photo !== null || st.albumOpen === true
+            || st.fade !== null || st.writingIndex >= 0;
+        if (moving && !uiOpen) {
+            if (now < rec.nextMoveAt) {
+                /* 移动中降频：不挂新 mesh，但上一帧那个仍要在渲染前还原。 */
+                session.restore();
+                return;
+            }
+            rec.nextMoveAt = now + 0.6;
+        }
+        session.step(camera, now * 1000);
+    });
+
     /* 与 `VenuePropsReal` 同：相机退到 120 m 外就整体剔除（地形盘半宽只有
      * `TERRAIN_AREA/2 = 80 m`，再远会看到桌子悬在盘外）。 */
     const HIDE_R = 120;
-    useFrame(({ camera }) => {
+    useFrame(({ camera, clock }) => {
         if (!group) return;
         const x = camera.position.x - BANQUET_X, z = camera.position.z - BANQUET_Z;
         nearestRegionCenter(x, z, 0, 0, group.position);
         const dx = x - group.position.x, dz = z - group.position.z;
         group.visible = visible && dx * dx + dz * dz < HIDE_R * HIDE_R;
+        /* 只在整组真正可见且烛光贴片存在时更新；隐藏/无贴片时零消耗。
+         * 时间源沿用现有 clock.elapsedTime，?tfreeze 由会话内部钉死。 */
+        if (group.visible) {
+            const flicker = group.userData.banquetCandleFlicker as CandleFlickerSession | undefined;
+            if (flicker) flicker.update(clock.elapsedTime);
+        }
     });
 
     /* ── 椅子按人「长高」（见 `fitChairsToNpc` 的注释）─────────────────────
      * 为什么是每 N 帧重试而不是建完桌就量一次：
      *   · NPC 模型是异步加载的，宴会桌建好的那一刻人还没到位；
-     *   · 坐姿要 `setPhase('feast')` 之后才把 `座る.vmd` 的姿态解算进骨骼，
+     *   · 坐姿要等正常流程走到最后一句对话收束、切进 feast 之后，才把 `座る.vmd`
+     *     的姿态解算进骨骼，
      *     之前 `センター` 还在站立高度（量了会把椅子撑成一米三）。
-     * 每 12 帧量一次、15 把全对上就停，最多试到第 900 次（≈15 s）。
+     * 每 12 帧量一次、14 位 NPC 席全对上就停（第 15 把是主位空椅），
+     * 最多试到 tick 3000（旧兜底）。
      *
      * 量不到人时椅子保持 `SEAT_H` 初值 —— 所以这个特性**只加分不减分**。 */
     const fitTick = useRef(0);
     const fitDone = useRef(false);
     const fitLast = useRef(-1);
     useFrame(() => {
-        if (!group || !visible || fitDone.current) return;
-        /* 前 20 s 每 12 帧试一次（人要一个个加载进来），之后降到每 60 帧，
-         * 25 s 还没凑齐 15 就收工（先对上的那几把保持，不会回退）。 */
+        if (!group || !visible || !CHAIR_ON || fitDone.current) return;
+        /* 前 20 s 每 12 帧试一次（人要一个个加载进来），之后降到每 60 帧。
+         * 主位空椅永远对不上，按「NPC 席数」收工（15 把里 14 席有 NPC），
+         * 否则 feast 近景会一直每 12 帧全场景 traverse。 */
         const period = fitTick.current < 1200 ? 12 : 60;
         const tick = fitTick.current++;
         if (tick % period !== 0) return;
         const r = fitChairsToNpc(scene, group);
-        /* 只在「配上的把数」变化时打一行，免得每 0.2 s 刷屏；全员配上（含把站着
-         * 的哥伦比娅算进去的那一份）或跑到 50 s 就收工。 */
+        /* 只在「配上的把数」变化时打一行，免得每 0.2 s 刷屏；全部 NPC 席对上
+         * 或跑到 tick 3000 就收工（先对上的那几把保持，不会回退）。 */
         if (r.n !== fitLast.current) {
             fitLast.current = r.n;
             console.log(`[banquet] 椅子对高 ${r.n}/${r.total} 席（座面 = 该席坐姿臀高 ×0.6 软对齐，scale 夹 0.85~1.25）｜`
                 + r.rows.map((x) => `#${x.i} 臀${x.pelvis}/座面${x.seat}`).join(' '));
         }
-        if (r.n >= r.total || tick > 3000) fitDone.current = true;
+        if (isBanquetChairFitDone(r.n, tick)) fitDone.current = true;
     });
 
-    if (!group) return null;
-    return <primitive object={group} visible={visible} />;
+    // 隐藏准备期 / 重开后的委托阶段：整组不挂进场景，避免隐藏的桌组留在场景里
+    // 被误当成“还在”；组对象保留在 state 里，下一次 visible 直接复用，不重建。
+    if (!group || !visible) return null;
+    return <primitive object={group} visible />;
 }
 
 /** 探针：给 `_tools/webgpu-shot.mjs --eval` 读，确认桌子真的建出来了。 */
@@ -1207,6 +1453,10 @@ if (typeof window !== 'undefined') {
         items: FOOD_ON ? LAYOUT.length : 0,
         chair: CHAIR_ON,
         chairN: CHAIR_ON ? seatSpots().length : 0,
+        contact: contactCount,
+        warm: WARM.material,
+        prewarm: PREWARM_ON,
+        warmLight: WARM.lightK > 0,
         /** 主位（不摆椅子那席）的世界坐标，供座次核对。 */
         main: SEAT_INFO().columbina,
     });

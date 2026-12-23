@@ -71,13 +71,13 @@ export function bindLocomotionPose(bones: Bone[]) {
         const reachDown = s.mode === 'glide' ? 1 - smooth((s.y - surface - .04) / .24) : 0;
         const swell = Math.sin(s.glideTime * 3.2);
         const push = s.effort * swim;
-        // 蛙泳的两侧共用同一时钟。伸臂外划 → 胸前抱水换气 → 收腿 → 外蹬并腿 → 滑行。
-        // 后 20% 保持流线型；停止前进时缩成轻缓拨水，不重置水中相位。
+        // 手臂仍是蛙泳（两侧共用同一时钟：外划 → 抱水换气 → 滑行）；
+        // 腿改成自由泳上下交替打腿（左右反相、膝踝略滞后），不再收腿外蹬。
+        // 停止前进时缩成轻缓拨水，不重置水中相位。
         const phase = s.stroke / (2 * Math.PI);
         const open = smooth(phase / .21) - smooth((phase - .21) / .20);
         const pull = smooth((phase - .18) / .20) - smooth((phase - .38) / .22);
         const tuck = smooth((phase - .30) / .18) - smooth((phase - .48) / .21);
-        const kick = smooth((phase - .46) / .15) - smooth((phase - .61) / .19);
         const breath = smooth((phase - .08) / .26) - smooth((phase - .34) / .28);
         const tread = swim - push, wave = Math.sin(s.stroke);
         const pitch = 16 * tread + (62 - 15 * breath) * push;
@@ -99,11 +99,16 @@ export function bindLocomotionPose(bones: Bone[]) {
             limb.wrist(weight, -4 * swim, 0, -side * (4 * glide + 3 * jump + 8 * swim));
             if (glide) limb.fingers(weight * glide, 0, 0, -side * 7);
             const bent = side > 0;
+            // 自由泳打腿：左右反相的高频小幅度摆动，小腿/脚掌比大腿略滞后。
+            const flutter = Math.sin(s.stroke * 2) * side;
+            const ankleWave = Math.sin(s.stroke * 2 - .8) * side;
             limb.thigh(weight, (-13 - side * 16) * jump + ((bent ? 9 : 14) - 14 * reachDown) * glide + (bent ? -5 : 3) * fall
-                + (8 - 4 * wave) * tread + (39 - 57 * tuck) * push, 0, side * (3 + 4 * tread + (16 * tuck + 16 * kick) * push));
+                + (8 - 4 * wave) * tread + (-3 + 15 * flutter) * push, 0, side * (3 + 4 * tread));
             limb.knee(weight, (32 + side * 14) * jump + ((bent ? 48 - 16 * reachDown : 10) + 3 * swell) * glide + (bent ? 32 : 10) * fall
-                + (25 + 7 * wave) * tread + (5 + 102 * tuck) * push,0,side * (10 * kick - 10 * tuck) * push);
-            limb.foot(weight, -16 + (bent ? -6 : 22) * glide - 9 * swim + 38 * tuck * push,side * 33 * kick * push);
+                + (25 + 7 * wave) * tread + (6 + 26 * Math.max(0, flutter)) * push,0,0);
+            // 局部 +Z 是脚尖方向，绕 X 正转指向 -Y。踩水也保持跖屈。
+            limb.foot(weight, -16 * air + (bent ? -6 : 22) * glide
+                + 47 * tread + (58 + 5 * ankleWave) * push, 0);
         }
     };
 }

@@ -6,6 +6,7 @@ import { createGrassControls } from "../core/grassControls";
 import { QNUM, QCOL } from "../../../core/utils/query";
 import { KEEP_OUT, KEEP_OUT_EMPTY, KEEP_OUT_MAX } from "../../../core/world/keepOut";
 import { SKY_MODE, VENUE } from "../../../core/venuePalette";
+import { useGameStore2 } from "../../../core/game/questStore";
 
 /** 模块级常量：避让区的两组 uniformArray 数据（静态，不随帧变化，所以不进 useMemo 依赖）。 */
 const KEEP_A = Array.from({ length: KEEP_OUT_MAX }, (_, i) => {
@@ -116,6 +117,8 @@ export function createGrassUniforms() {
                 uRimSoft: uniform(0.03),
                 uBaseColor: uniform(vec3(0)),
                 uTipColor: uniform(vec3(1)),
+                /** 宴会暖穗门控（0/1）：只读 store phase，宴会前恒 0，杜绝桌形光圈提前出现。 */
+                uFeastWarm: uniform(0.0),
                 uBladeSeedRange: uniform(vec2(0.95, 1.03)),
                 uClumpSeedRange: uniform(vec2(0.9, 1.1)),
                 uAOPower: uniform(0.6),
@@ -135,6 +138,12 @@ export function createGrassUniforms() {
 export function useGrassUniforms() {
     const [params] = useControls('Grass', () => createGrassControls(), { collapsed: true })
     const uniforms = useMemo(createGrassUniforms, [])
+
+    // 宴会暖穗（金拱脚/桌外草穗）：只读 store 的 phase，单一 uniform 门控。
+    const feastWarm = useGameStore2((s) => s.phase === 'feast' || s.phase === 'done');
+    useEffect(() => {
+        uniforms.material.uFeastWarm.value = feastWarm ? 1 : 0;
+    }, [feastWarm, uniforms.material]);
 
     useEffect(() => {
         uniforms.compute.uBladeHeightMin.value = params.bladeHeightMin

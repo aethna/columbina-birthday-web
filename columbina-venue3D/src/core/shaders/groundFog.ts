@@ -78,11 +78,24 @@ export function updateVistaAir(near:number, density:number, weight:number) {
     airWeight.value=weight;
 }
 
-export function airTint(direction:any) {
+export function airTint(direction:any, depthMix:any = float(0)) {
     const sun = dot(direction,uSunDir).max(0);
+    // 白昼原式逐项保留（uSkyBlend=1 时结果就是旧公式）。
     const cool = mix(vec3(.012,.026,.062),vec3(.205,.378,.66),uSkyBlend);
     const forward = sun.mul(sun).mul(sun).mul(.53).add(.13).mul(uSkyBlend);
-    return mix(cool,uSkyHorizon,forward);
+    const dayTint = mix(cool,uSkyHorizon,forward);
+
+    // P2 夜色空气透视分层：中距浅钢蓝 → 远处深蓝（降远树绿饱和对比），
+    // 近地平线略抬银蓝、靠月亮方位加宽而弱的银蓝方向性；夜晚 uSunDir=月光方向。
+    // 全程只有乘法/加法/mix，无 pow/uniform 新增，uSkyBlend=1 时被 dayTint 完全替换。
+    const layer = depthMix.clamp(0, 1);
+    const low = float(1).sub(smoothstep(float(0.02),float(0.30),direction.y));
+    const lay = mix(vec3(.070,.115,.220),vec3(.040,.063,.135),layer);
+    const s2 = sun.mul(sun);
+    const s4 = s2.mul(s2);
+    const moonSide = s4.mul(low.mul(.45).add(.30));
+    const nightTint = lay.add(vec3(.085,.115,.195).mul(moonSide));
+    return mix(nightTint, dayTint, uSkyBlend);
 }
 
 export const vistaAirNode = Fn(() => {
@@ -91,7 +104,10 @@ export const vistaAirNode = Fn(() => {
     const depth = d.sub(airNear).max(0);
     const transmission = exp(depth.mul(airDensity).negate());
     const haze = transmission.mul(smoothstep(290,420,d).oneMinus()).oneMinus().mul(airWeight);
-    return vec4(mix(output.rgb,airTint(ray.div(d.max(.001))),haze),output.a);
+    const dir = ray.div(d.max(.001));
+    // 距离分层：近景（~26 m 后）先浅钢蓝，越远越深蓝；起点随 airNear（步行/列车）平移。
+    const layer = smoothstep(airNear.add(40),airNear.add(260),d);
+    return vec4(mix(output.rgb,airTint(dir,layer),haze),output.a);
 })();
 
 /** 雾总开关（0 = 完全关） */

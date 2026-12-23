@@ -11,6 +11,10 @@ import * as stream from '../src/components/npc/NpcStream.ts';
 import * as textures from '../src/components/npc/NpcTextureAssets.ts';
 import * as buffers from '../src/components/npc/MmdSkeletonBuffers.ts';
 import * as bounds from '../src/components/columbina/MmdViewBounds.ts';
+import * as alpha from '../src/components/npc/NpcAlpha.ts';
+import * as lod from '../src/components/npc/NpcLod.ts';
+
+const alphaJson = JSON.parse(readFileSync(new URL('../src/components/npc/npcAlpha.json', import.meta.url), 'utf8'));
 
 const src = new URL('../src/',import.meta.url).href;
 const hooks = registerHooks({ resolve(id, ctx, next) {
@@ -61,6 +65,9 @@ function setup({ fail, pause, n = 2, flags = {}, nav = null } = {}) {
         'three/webgpu': THREE,
         './NpcTextureAssets': textures,
         './npcTextures.json': { default: {} },
+        './npcAlpha.json': { default: alphaJson },
+        './NpcAlpha': alpha,
+        './NpcLod': lod,
         '@yohawing/three-mmd-loader': { ThreeMmdLoader: LocalLoader, disposeMmdModel },
         '@yohawing/three-mmd-loader/webgpu': { createMmdTslPipeline: async (_, {light}) => {
             const attached = new Set();
@@ -81,6 +88,8 @@ function setup({ fail, pause, n = 2, flags = {}, nav = null } = {}) {
         '../../core/shaders/uniforms': { uTime: { value: 0 } },
         '../DirectionalLight': { SUN_REF: { current: new THREE.DirectionalLight() } },
         './NpcStream': stream, './MmdSkeletonBuffers': buffers, '../columbina/MmdViewBounds': bounds,
+        '../../core/characterRenderLayer': { tagCharacterRenderLayers() {}, applyCharacterRenderLayers() {} },
+        '../../core/characterBrightness': { registerCharacterBrightnessLight: () => () => {} },
     };
     const exports = {};
     new Function('require','exports','window','document','console','requestAnimationFrame','cancelAnimationFrame','fetch',outputText)(
@@ -110,7 +119,7 @@ function setup({ fail, pause, n = 2, flags = {}, nav = null } = {}) {
         }
         assert.ok(until(), `NPC 未就绪: ${calls.length} 次加载，${frames.size} 帧等待，${errors}`);
     }
-    return { mount, advance, win, calls, disposed, pipelines, roster: exports.NPC_ROSTER, released: () => released,
+    return { mount, advance, win, calls, disposed, pipelines, roster: exports.NPC_ROSTER, released: () => released, scene,
         camera, frame() { tick(state); scene.updateMatrixWorld(); },
         async close() { cleanup.forEach(fn => fn?.()); await turn(); } };
 }
@@ -206,8 +215,8 @@ test('站姿解码迟于换桌完成：迟到的旧副本不能删除同名新�
     assert.equal(sim.released(), 1);
 });
 
-test('15 人真实 PMX：导航角色先出，全员换桌不重载且重新站立不残留坐姿或悬浮偏移', async () => {
-    const sim = setup({ n: 15, nav: { interactId: 'npc:paimon' } });
+test('14 人真实 PMX：导航角色先出，全员换桌不重载且重新站立不残留坐姿或悬浮偏移', async () => {
+    const sim = setup({ n: 14, nav: { interactId: 'npc:paimon' } });
     const scatter = sim.roster.map((_, i) => ({ x: i * 11, yaw: i * .1, z: -4 }));
     const seats = sim.roster.map((_, i) => ({ x: (i - 7) * .65, yaw: i * .15, z: -5 }));
     const stand = sim.mount(false, scatter);
@@ -217,7 +226,7 @@ test('15 人真实 PMX：导航角色先出，全员换桌不重载且重新站�
     await sim.advance();
     assert.deepEqual(sim.win.__npc.errors(), []);
     const first = sim.win.__npc.relAll();
-    assert.equal(first.length, 15);
+    assert.equal(first.length, 14);
     const ids = sim.roster.map(entry => entry.id);
     assert.deepEqual(first.map(p => p.id), ids);
     assert.ok(sim.win.__npc.perf().active.length < first.length);
@@ -230,17 +239,17 @@ test('15 人真实 PMX：导航角色先出，全员换桌不重载且重新站�
     stand.stop();
     const feast = sim.mount(true, seats);
     await sim.advance();
-    assert.equal(sim.win.__npc.perf().reused, 15);
-    assert.equal(sim.win.__npc.perf().active.length, 15);
+    assert.equal(sim.win.__npc.perf().reused, 14);
+    assert.equal(sim.win.__npc.perf().active.length, 14);
     assert.deepEqual(sim.win.__npc.relAll().map(p => [p.id, p.x, p.z]), seats.map((p, i) => [ids[i], +p.x.toFixed(3), p.z]));
     assert.ok(knees(feast.host).every(angle => angle > .5));
-    assert.ok(sim.win.__npc.rel('paimon').holderY > first[14].holderY);
+    assert.ok(sim.win.__npc.rel('paimon').holderY > first.find(p => p.id === 'paimon').holderY);
     feast.stop();
     const reset = sim.mount(false, scatter);
     await sim.advance();
     assert.deepEqual(sim.win.__npc.relAll(), first);
     assert.ok(knees(reset.host).every(angle => angle === 0));
-    assert.equal(sim.calls.length, 15);
+    assert.equal(sim.calls.length, 14);
     reset.stop(); await sim.close();
     assert.deepEqual(sim.disposed.sort(), ids.sort());
     assert.equal(sim.released(), 1);
@@ -262,4 +271,84 @@ test('总回退开关恢复名册加载顺序、全员更新和分阶段释放�
     feast.stop(); await sim.close();
     assert.equal(sim.disposed.length, 4);
     assert.equal(sim.released(), 2);
+});
+
+test('远端真 LOD：投影/距离带滞回，替身单 mesh 在 scene 根、host 仍只放 holder，近景完整恢复', async () => {
+    const sim = setup({ nav: { interactId: 'npc:furina' } });
+    const stand = sim.mount(false);
+    await sim.advance();
+    const proxy = sim.scene.children.find(o => o.name === 'npc-lod-proxy');
+    assert.ok(proxy, '替身场应挂在 scene 根（不能挂 host，否则探针 idx 错位）');
+    assert.equal(stand.host.children.length, 2, 'host.children 必须仍只含 holder');
+    const tierOf = (l, id) => l.items.find(i => i.id === id);
+    const at = (x, z) => { sim.camera.position.set(x, 1.6, z); sim.frame(); return sim.win.__npc.lod(); };
+
+    // 相机原点：lauma 4m 全模；furina 160m 但被导航焦点钉在 full
+    let l = at(0, 0);
+    assert.equal(l.enabled, true);
+    assert.deepEqual(l.proxySlots, ['furina', 'lauma']);
+    assert.equal(l.tiers.full, 2);
+    assert.equal(tierOf(l, 'furina').tier, 'full');
+    assert.equal(tierOf(l, 'lauma').tier, 'full');
+    assert.equal(tierOf(l, 'lauma').visible, true);
+    assert.equal(l.proxyVisible, 0);
+    assert.equal(proxy.visible, false);
+    assert.ok(l.proxyVertexCount > 100 && l.proxyVertexCount < 3000, `模板顶点数 ${l.proxyVertexCount}`);
+    assert.equal(proxy.geometry.attributes.position.count, 2 * l.proxyVertexCount);
+    assert.match(proxy.material.type, /MeshBasic/);
+    assert.equal(proxy.material.vertexColors, true);
+
+    // 26m（投影 ≈50px <64）：lauma → proxy（1 个合并 mesh / 1 draw）；焦点 furina 仍 full
+    l = at(4, 25);
+    assert.equal(tierOf(l, 'lauma').tier, 'proxy');
+    assert.equal(tierOf(l, 'lauma').visible, false, 'proxy 档全模 holder 必须隐藏');
+    assert.equal(tierOf(l, 'furina').tier, 'full');
+    assert.equal(l.proxyVisible, 1);
+    assert.equal(proxy.visible, true);
+    const pos = proxy.geometry.attributes.position;
+    // 可见 slot 的顶点不再是塌缩点：包围盒高度约等于角色身高
+    let minY = Infinity, maxY = -Infinity;
+    const laumaSlot = l.proxySlots.indexOf('lauma');
+    for (let i = laumaSlot * l.proxyVertexCount; i < (laumaSlot + 1) * l.proxyVertexCount; i++) {
+        minY = Math.min(minY, pos.getY(i)); maxY = Math.max(maxY, pos.getY(i));
+    }
+    assert.ok(maxY - minY > 0.5 && maxY - minY < 2.2, `替身人形高度 ${(maxY - minY).toFixed(3)}`);
+
+    // 17m（投影 ≈77px <90 且 >12m）落在 64~90px / 12~16m 滞回带：仍 proxy，不来回翻档
+    assert.equal(tierOf(at(4, 16), 'lauma').tier, 'proxy');
+    // 11m：回 full（holder 重新可见、替身退场）
+    l = at(4, 10);
+    assert.equal(tierOf(l, 'lauma').tier, 'full');
+    assert.equal(tierOf(l, 'lauma').visible, true);
+    assert.equal(l.proxyVisible, 0);
+    assert.equal(proxy.visible, false);
+
+    // 91m：投影 ≈14px <16px 且距离 > 45m → hidden；焦点 furina 仍 full
+    l = at(4, 90);
+    assert.equal(tierOf(l, 'lauma').tier, 'hidden');
+    assert.equal(tierOf(l, 'lauma').visible, false);
+    assert.equal(tierOf(l, 'furina').tier, 'full');
+    assert.equal(l.proxyVisible, 0);
+    // 61m：落在 hidden 回差带（33 < d 且 16 ≤ px < 26）仍 hidden
+    assert.equal(tierOf(at(4, 60), 'lauma').tier, 'hidden');
+    // 31m（投影 ≈42px ≥26 且 ≤33m）：回到 proxy
+    assert.equal(tierOf(at(4, 30), 'lauma').tier, 'proxy');
+    stand.stop(); await sim.close();
+    assert.equal(sim.scene.children.some(o => o.name === 'npc-lod-proxy'), false, '卸载后替身 mesh 必须移除并释放');
+});
+
+test('?npclod=0 完全回退原行为：不建替身、全部 holder 可见、不写 lod 档位', async () => {
+    const sim = setup({ flags: { npclod: 0 }, nav: { interactId: 'npc:paimon' } });
+    const stand = sim.mount(false);
+    await sim.advance();
+    sim.camera.position.set(0, 1.6, 0);
+    sim.frame();
+    const l = sim.win.__npc.lod();
+    assert.equal(l.enabled, false);
+    assert.equal(sim.scene.children.some(o => o.name === 'npc-lod-proxy'), false);
+    assert.equal(l.proxySlots.length, 0);
+    assert.equal(l.proxyVisible, 0);
+    assert.ok(l.items.every(i => i.tier === 'full' && i.visible === true));
+    assert.ok(stand.host.children.every(h => h.visible === true));
+    stand.stop(); await sim.close();
 });

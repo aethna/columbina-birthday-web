@@ -274,8 +274,8 @@ test('长按到着地：翼出现前后发已在外，侧袖不能翻过羽片�
     const s=createLocomotion(), apply=bindLocomotionPose(bones);
     let previous,landing=false,visible=0;
     for(let i=0;i<136;i++){
-        const held=i<73;
-        stepLocomotion(s,{dt:1/60,groundY:0,walkY:0,waterY:0,depth:0,speed:1,pressed:i===0,held,teleport:false});
+        const held=false;
+        stepLocomotion(s,{dt:1/60,groundY:0,walkY:0,waterY:0,depth:0,speed:1,pressed:i===0||i===10,held,teleport:false});
         m.update(.2);apply(s);
         // 模拟侧袖受次级解算向上抬，角色主骨和真实蒙皮层级不变。
         if(s.glideWeight===1)bone('左x_0_0').rotation.z+=.42;

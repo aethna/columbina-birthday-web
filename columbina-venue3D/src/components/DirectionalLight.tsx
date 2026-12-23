@@ -180,8 +180,10 @@ export function DirectionalLight() {
         uSkyTop.value.set(s.skyTop.r, s.skyTop.g, s.skyTop.b)
         uSkyHorizon.value.set(s.skyHorizon.r, s.skyHorizon.g, s.skyHorizon.b)
         uSkyBlend.value = s.dayness
-        // 环境贴图（HDRI ibl）跟着一起提亮：夜里 0.5 = 改造前的值
-        scene.environmentIntensity = 0.5 + 0.7 * s.dayness
+        /* 环境贴图（HDRI ibl）跟着一起提亮：白昼仍是 1.2。
+           夜里从 0.5 收到 0.44 ⇒ IBL 不再和月光主光（1.9）抢亮度，
+           暗部由 0.55 的靛蓝环境补光（sunCycle AMB_NIGHT）托住，近 / 中景对比更清楚。 */
+        scene.environmentIntensity = 0.44 + 0.76 * s.dayness
 
         if (helperRef.current) helperRef.current.update()
     })

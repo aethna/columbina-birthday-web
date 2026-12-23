@@ -1,0 +1,315 @@
+{
+  "alpha": {
+    "/models/aether/tex/发.png": 255,
+    "/models/aether/tex/服.png": 255,
+    "/models/aether/tex/表情.png": 4.5,
+    "/models/aether/tex/面.png": 255,
+    "/models/aino/tex/sp.png": 0.7,
+    "/models/aino/tex/体.png": 255,
+    "/models/aino/tex/颜.png": 255,
+    "/models/aino/tex/髮.png": 255,
+    "/models/arlecchino/tex/体.png": 255,
+    "/models/arlecchino/tex/肌.png": 0.1,
+    "/models/arlecchino/tex/颜.png": 255,
+    "/models/arlecchino/tex/髮.png": 255,
+    "/models/flins/tex/sp.png": 0.7,
+    "/models/flins/tex/体.png": 255,
+    "/models/flins/tex/灯.png": 255,
+    "/models/flins/tex/肌.png": 2.7,
+    "/models/flins/tex/颜.png": 255,
+    "/models/flins/tex/髮.png": 255,
+    "/models/freminet/tex/spa_h.png": 0.4,
+    "/models/freminet/tex/体.png": 255,
+    "/models/freminet/tex/头盔.png": 255,
+    "/models/freminet/tex/头盔表情.png": 255,
+    "/models/freminet/tex/肌.png": 0,
+    "/models/freminet/tex/颜.png": 255,
+    "/models/freminet/tex/髮.png": 255,
+    "/models/furina/tex/spa_h.png": 0.2,
+    "/models/furina/tex/体.png": 255,
+    "/models/furina/tex/颜.png": 255,
+    "/models/furina/tex/髮.png": 255,
+    "/models/furina/tex/髮2.png": 255,
+    "/models/ineffa/tex/体.png": 255,
+    "/models/ineffa/tex/颜.png": 255,
+    "/models/ineffa/tex/髮.png": 255,
+    "/models/lauma/tex/sp.png": 0.3,
+    "/models/lauma/tex/体.png": 255,
+    "/models/lauma/tex/肌.png": 85.5,
+    "/models/lauma/tex/颜.png": 255,
+    "/models/lauma/tex/髮.png": 250.7,
+    "/models/lumine/Texture/sp.png": 4.1,
+    "/models/lumine/Texture/元素1.png": 0.7,
+    "/models/lumine/Texture/肌.png": 30.1,
+    "/models/lumine/Texture/衣.png": 255,
+    "/models/lumine/Texture/颜.png": 255,
+    "/models/lumine/Texture/髪.png": 255,
+    "/models/lynette/tex/spa_h.png": 0.9,
+    "/models/lynette/tex/体.png": 255,
+    "/models/lynette/tex/颜.png": 255,
+    "/models/lynette/tex/髮.png": 255,
+    "/models/lyney/tex/spa_h.png": 0.3,
+    "/models/lyney/tex/体.png": 255,
+    "/models/lyney/tex/肌.png": 8.7,
+    "/models/lyney/tex/颜.png": 255,
+    "/models/lyney/tex/髮.png": 255,
+    "/models/naifuer/tex/sp.png": 0.1,
+    "/models/naifuer/tex/体.png": 255,
+    "/models/naifuer/tex/肌.png": 67.1,
+    "/models/naifuer/tex/颜.png": 255,
+    "/models/naifuer/tex/髮.png": 255,
+    "/models/paimon/Texture/mc3.png": 255,
+    "/models/paimon/Texture/头发.jpg": 255,
+    "/models/paimon/Texture/披风2.jpg": 255,
+    "/models/paimon/Texture/脸.jpg": 255,
+    "/models/paimon/Texture/衣服.jpg": 255,
+    "/models/paimon/Texture/表情.png": 24.8,
+    "/models/sandrone/tex/sp.png": 16.1,
+    "/models/sandrone/tex/体.png": 255,
+    "/models/sandrone/tex/目.png": 255,
+    "/models/sandrone/tex/目3.png": 25.4,
+    "/models/sandrone/tex/目_1.png": 18.2,
+    "/models/sandrone/tex/目光.png": 6.2,
+    "/models/sandrone/tex/目齿轮2.png": 63.4,
+    "/models/sandrone/tex/肌.png": 16.9,
+    "/models/sandrone/tex/脸红.png": 10.3,
+    "/models/sandrone/tex/裙.png": 255,
+    "/models/sandrone/tex/颜.png": 255,
+    "/models/sandrone/tex/髮.png": 255
+  },
+  "palettes": {
+    "furina": {
+      "hair": [
+        0.53,
+        0.561,
+        0.646
+      ],
+      "skin": [
+        0.887,
+        0.823,
+        0.795
+      ],
+      "outfit": [
+        0.407,
+        0.443,
+        0.554
+      ]
+    },
+    "lauma": {
+      "hair": [
+        0.378,
+        0.417,
+        0.501
+      ],
+      "skin": [
+        0.877,
+        0.783,
+        0.751
+      ],
+      "outfit": [
+        0.643,
+        0.627,
+        0.626
+      ]
+    },
+    "lyney": {
+      "hair": [
+        0.467,
+        0.379,
+        0.396
+      ],
+      "skin": [
+        0.946,
+        0.816,
+        0.741
+      ],
+      "outfit": [
+        0.392,
+        0.324,
+        0.327
+      ]
+    },
+    "lynette": {
+      "hair": [
+        0.516,
+        0.535,
+        0.531
+      ],
+      "skin": [
+        0.909,
+        0.811,
+        0.748
+      ],
+      "outfit": [
+        0.35,
+        0.383,
+        0.391
+      ]
+    },
+    "naifuer": {
+      "hair": [
+        0.328,
+        0.411,
+        0.344
+      ],
+      "skin": [
+        0.872,
+        0.775,
+        0.737
+      ],
+      "outfit": [
+        0.541,
+        0.55,
+        0.507
+      ]
+    },
+    "lumine": {
+      "hair": [
+        0.933,
+        0.849,
+        0.632
+      ],
+      "skin": [
+        0.968,
+        0.857,
+        0.764
+      ],
+      "outfit": [
+        0.841,
+        0.826,
+        0.819
+      ]
+    },
+    "sandrone": {
+      "hair": [
+        0.643,
+        0.591,
+        0.56
+      ],
+      "skin": [
+        0.879,
+        0.75,
+        0.695
+      ],
+      "outfit": [
+        0.453,
+        0.399,
+        0.384
+      ]
+    },
+    "ineffa": {
+      "hair": [
+        0.388,
+        0.409,
+        0.449
+      ],
+      "skin": [
+        0.85,
+        0.754,
+        0.697
+      ],
+      "outfit": [
+        0.533,
+        0.516,
+        0.497
+      ]
+    },
+    "arlecchino": {
+      "hair": [
+        0.534,
+        0.487,
+        0.489
+      ],
+      "skin": [
+        0.918,
+        0.775,
+        0.706
+      ],
+      "outfit": [
+        0.417,
+        0.351,
+        0.358
+      ]
+    },
+    "aino": {
+      "hair": [
+        0.8,
+        0.678,
+        0.707
+      ],
+      "skin": [
+        0.933,
+        0.857,
+        0.84
+      ],
+      "outfit": [
+        0.739,
+        0.695,
+        0.638
+      ]
+    },
+    "flins": {
+      "hair": [
+        0.343,
+        0.374,
+        0.508
+      ],
+      "skin": [
+        0.729,
+        0.666,
+        0.647
+      ],
+      "outfit": [
+        0.298,
+        0.299,
+        0.341
+      ]
+    },
+    "freminet": {
+      "hair": [
+        0.6,
+        0.547,
+        0.479
+      ],
+      "skin": [
+        0.851,
+        0.736,
+        0.67
+      ],
+      "outfit": [
+        0.384,
+        0.36,
+        0.36
+      ]
+    },
+    "aether": {
+      "hair": [
+        0.918,
+        0.76,
+        0.549
+      ],
+      "skin": [
+        0.948,
+        0.834,
+        0.742
+      ],
+      "outfit": [
+        0.598,
+        0.498,
+        0.424
+      ]
+    },
+    "paimon": {
+      "hair": [
+        0.847,
+        0.855,
+        0.835
+      ],
+      "outfit": [
+        0.737,
+        0.671,
+        0.667
+      ]
+    }
+  }
+}

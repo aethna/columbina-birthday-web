@@ -1,8 +1,8 @@
 /**
- * CollectProps —— 委托阶段 13 个「采集点」的视觉道具（**纯程序化几何体**）。
+ * CollectProps —— 委托阶段 12 类「采集点」的视觉道具（**纯程序化几何体**）。
  *
  * ── 这个文件干什么 ─────────────────────────────────────────────────────
- * 玩家在会场各处找到 13 个采集点（野茶丛 / 虹彩蔷薇 / 水下的灯 / 月泉 /
+ * 玩家在会场各处找到采集点（野茶丛 / 虹彩蔷薇 / 水下的灯 /
  * 月灵灯 / 散落的小物件 ×5 / 夜路的尽头 / 生日蛋糕 / 水边 / 取水处 /
  * 花丛 / 发光蘑菇 / 干柴堆），走到跟前按 F 交委托。
  * 这里只做**看得见的那一层**：每个点一件道具。交互判定、文案、任务状态
@@ -85,7 +85,7 @@ const POND_LIFT = QNUM('pondlift', 0.03)!;
  *  用户手动关水环时水洼还得照常出现（`?craterwater=0` 的 A/B 才有意义）。 */
 const PUDDLE_MODE = QNUM('pondpuddle', 1)!;
 /** 当前正在建的那个点是否落在水环里 —— 由 `buildCollectProps` 在调 builder 前设置。
- *  builder 签名是 `(G, M, v)`，不改签名（13 个 builder + 兜底全要动），用一个
+ *  builder 签名是 `(G, M, v)`，不改签名（12 个 builder + 兜底全要动），用一个
  *  模块级标记把「点位在不在环里」传进去；建模型是同步的，所以不存在并发覆盖。 */
 let _inPondRing = false;
 /** 发光脉动开关。 */
@@ -108,7 +108,7 @@ function makeGeos() {
     return {
         /** 36 —— 叶簇 / 花心 / 面团这类「圆乎乎的团块」 */
         blob: new THREE.SphereGeometry(1, 6, 4),
-        /** 80 —— 需要读成「球」的发光体（水下的灯、月泉的银球） */
+        /** 80 —— 需要读成「球」的发光体（水下的灯） */
         ball: new THREE.SphereGeometry(1, 8, 6),
         /** 40 —— 半球菌盖 */
         dome: new THREE.SphereGeometry(1, 8, 3, 0, Math.PI * 2, 0, Math.PI / 2),
@@ -312,7 +312,7 @@ function countTris(root: THREE.Object3D): number {
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
- * 3. 浅水坑 —— `fish` / `water` / `lamp` / `spring` 四处共用
+ * 3. 浅水坑 —— `fish` / `water` / `lamp` 三处共用
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /** 岸顶高度（局部 y）。水面相对它下沉 `?cpsink=`。 */
@@ -389,7 +389,7 @@ function addPond(g: THREE.Group, G: Geos, M: Mats, R: number, nStone: number) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
- * 4. 13 个采集点的建法
+ * 4. 采集点的建法
  *
  *    签名统一是 `(G, M, v)`，`v` = **该点第几处**（`litter` 有 5 处、
  *    `mushroom` 有 2 处）。单处的点用不上 `v`，按 TS 的 `noUnusedParameters`
@@ -474,19 +474,6 @@ const buildLamp: Builder = (G, M, _v) => {
     put(g, G.blob, coreMat, [0, wy - dy, 0], inRing ? 0.085 : 0.15);
     // 水面上的微光圈：贴在水面上方 5 mm，半透明不加 depthWrite
     put(g, G.ring, inRing ? M.haloBlueDim : M.haloBlue, [0, wy + 0.005, 0], inRing ? 0.30 : 0.78, FLAT);
-    return g;
-};
-
-/** ④ 月泉：石圈围起的小泉 + 上方一枚银色发光球与弯月小饰。**412 三角**。 */
-const buildSpring: Builder = (G, M, _v) => {
-    const g = new THREE.Group();
-    addPond(g, G, M, 1.15, 8);
-    const wy = surfY();
-    // 细杆把银球「举」在水面上 —— 悬空的球会读成穿模
-    put(g, G.tube, M.stone, [0, wy + 0.5, 0], [0.018, 1.0, 0.018]);
-    put(g, G.ball, M.glowSilver, [0, wy + 1.05, 0], 0.26);
-    // 弯月小饰：TorusGeometry 的弧段，本来就在 XY 面竖着立，不用转
-    put(g, G.crescent, M.glowSilver, [0, wy + 1.42, 0], 0.20, [0, 0, 0.5]);
     return g;
 };
 
@@ -752,7 +739,6 @@ const BUILDERS: Record<string, Builder> = {
     tea: buildTea,
     rose: buildRose,
     lamp: buildLamp,
-    spring: buildSpring,
     lantern: buildLantern,
     litter: buildLitter,
     roadend: buildRoadend,
@@ -944,7 +930,7 @@ export function CollectProps({ visible = true, picked }: {
     return <primitive object={group} visible={visible} />;
 }
 
-/** 探针：给无头截图脚本 `--eval` 读，确认 13 个点真的都建出来了。 */
+/** 探针：给无头截图脚本 `--eval` 读，确认各采集点都建出来了。 */
 if (typeof window !== 'undefined') {
     (window as unknown as Record<string, unknown>).__collectProps = () => LAST_STATS;
 }

@@ -38,7 +38,8 @@ const DEG = Math.PI / 180
 const MAX_ELEV = 68
 /** 夜里的灯 = 月亮。方向刻意与改造前的太阳一致，保住会场观感。 */
 const MOON_DIR = new THREE.Vector3(0, 2, 5).normalize()
-const MOON_COLOR = new THREE.Color('#c6d8ff')
+/** 银青月光：比旧 #d3ddff 略偏青，高光/水面粼光/光柱共用（R/B≈0.81 不过冷）。 */
+const MOON_COLOR = new THREE.Color('#cfe6ff')
 const MOON_INTENSITY = 1.9
 /** 白天正午的太阳。`?sunint=` / `?suncol=` 覆盖这两个值。 */
 const SUN_PEAK = QNUM('sunint', 2.2)!
@@ -50,8 +51,8 @@ const SUN_HIGH = (() => {
     catch { return new THREE.Color('#fff6e8') }
 })()
 const SUN_LOW = new THREE.Color('#ff7a35')
-/** 月夜给背光草叶留冷色底光，日出后平滑回到原日间光。 */
-const AMB_NIGHT = new THREE.Color('#b5caff')
+/** 月夜给暗部留「深靛蓝偏紫」的冷色底光（红通道仍保留 ⇒ 肤色不发青），日出后平滑回到原日间光。 */
+const AMB_NIGHT = new THREE.Color('#c6c9ff')
 const AMB_PEAK = QNUM('ambpeak', 0.85)!
 const AMB_DAY = new THREE.Color('#a9c8e8')
 
@@ -125,7 +126,8 @@ const _horizon = new THREE.Color()
  *   ⇒ 换成 `#2a3644`（深蓝灰，亮度 ~33）。效果：
  *     夜 22:00  fogColor ≈ #141d2b（暗地平线只被抬起一点点，仍是深蓝）
  *     白天      fogColor ≈ #88a6bf（比原来的 #b4cddc 更蓝一档，白天不至于发灰白） */
-const _fogTint = new THREE.Color('#2a3644')
+/** 夜雾抬升色偏靛蓝紫（#2a3644 是蓝灰）：远景更蓝紫，近景不变。 */
+const _fogTint = new THREE.Color('#2b3552')
 
 /** 就地写入 `_out` 并返回它（每帧调用，别分配对象）。
  *  ⚠️ 返回的是**模块级共享单例**：调用方必须立刻把要用的值拷走

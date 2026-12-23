@@ -1,5 +1,5 @@
 /**
- * BlackFade —— 全黑过渡幕（换阶段用）+ 载入进度条。
+ * BlackFade —— 全黑过渡幕（换阶段用）+ V21 生日宴加载小剧场。
  *
  * ── 为什么这一层**必须**吃点击（pointerEvents:'auto'）────────────────
  * 它出现的时候正是场景在换阶段（切蛋糕 → 合影 → 会场重排），玩家看不见画面。
@@ -10,6 +10,14 @@
  * 退场要等动画播完才能卸载，那就得在组件里留一个「正在退场」的临时态，
  * 于是出现两处真值（store 的 fade 和本地的 fadingOut），迟早不同步。
  * 约定：调用方把 `fade` 设回 null，本组件立刻 return null —— 一步到位。
+ *
+ * ── 宴会（feast）分支：交给 FeastLoading（V21）───────────────────────
+ * 进宴会不再用本文件的 1.1 s 假进度条：questStore 在 `phase` 变 `feast` 的同一次
+ * set 里原子置 `feastLoad.active`，本组件立刻挂载 FeastLoading（它自带不透明黑底、
+ * 最高层级、焦点与指针拦截），**不经过 200 ms 淡入**，所以宴会场景不会先露一帧。
+ * 真实加载进度、ready/degraded 与约 1.7 s 收尾由 core/game/feastLoading.ts +
+ * FeastWarmup 驱动；FeastLoading 只是纯展示（progress / ready / degraded）。
+ * 只有寄信（letter → quest）这类过渡还走下面原来的 1.1 s 黑幕。
  *
  * ── 为什么进度条用 transition 而不是自己跑动画帧 ────────────────────
  * 进度条是**装饰**：真正在加载的是场景资源，它不会回报百分比。
@@ -22,6 +30,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useGameStore2 } from '../core/game/questStore';
+import { FeastLoading } from './FeastLoading';
 
 /** 进度条补间时长。 */
 const BAR_MS = 1100;
@@ -30,6 +39,7 @@ const FADE_MS = 200;
 
 export function BlackFade() {
     const fade = useGameStore2((s) => s.fade);
+    const feastLoad = useGameStore2((s) => s.feastLoad);
 
     /** 黑幕不透明度：0 → 1 淡入。 */
     const [opacity, setOpacity] = useState(0);
@@ -59,6 +69,18 @@ export function BlackFade() {
         };
         // 依赖整个 fade 对象：引用一变（换阶段）就重播淡入 + 重跑进度条
     }, [fade]);
+
+    /* V21：宴会加载门优先级最高——黑底由 FeastLoading 自带的 fixed 全屏层盖住，
+       没有淡入，也没有旧进度条；`active` 变假的那次提交直接卸载它。 */
+    if (feastLoad && feastLoad.active) {
+        return (
+            <FeastLoading
+                progress={feastLoad.progress}
+                ready={feastLoad.ready}
+                degraded={feastLoad.degraded}
+            />
+        );
+    }
 
     if (!fade) return null;
 

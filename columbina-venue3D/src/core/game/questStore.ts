@@ -2,9 +2,9 @@
  * 任务系统 —— 生日会全流程的状态机（**唯一真值**）。
  *
  * ── 阶段（`Phase`）──────────────────────────────────────────────────
- *   `letter`  任务①「写邀请函」：世界空荡，只有书桌 + 信箱。写完 11 封 → 寄出 → 进 `quest`。
- *   `quest`   任务②「投递邀请函」完成后：15 个 NPC 站姿撒满地图，各自发委托。
- *   `feast`   14 个委托全交付 → 站姿 NPC 隐藏，会场中央刷新坐姿 NPC + 长桌 + 蛋糕。
+ *   `letter`  任务①「写邀请函」：世界空荡，只有书桌 + 信箱。写完 10 封 → 寄出 → 进 `quest`。
+ *   `quest`   任务②「投递邀请函」完成后：14 个 NPC 站姿撒满地图，各自发委托。
+ *   `feast`   13 个委托全交付 → 站姿 NPC 隐藏，会场中央刷新坐姿 NPC + 长桌 + 蛋糕。
  *   `done`    切完蛋糕、看完合影 → 全部任务完成，NPC 功能改为「打招呼 / 查看合影」。
  *
  * ── 为什么这里可以用 zustand ────────────────────────────────────────
@@ -20,14 +20,44 @@
 
 import { create } from 'zustand';
 import { LETTERS, QUESTS, type Quest } from './copy';
-import { pointXZ } from './layout';
 import { clearQuestSave, encodeQuestSave, readQuestSave, writeQuestSave } from './questSave';
+
+const QUEST_IDS = new Set(QUESTS.map((q) => q.id));
 
 /* ==================================================================
  * 阶段
  * ================================================================== */
 
 export type Phase = 'letter' | 'quest' | 'feast' | 'done';
+
+/**
+ * V21 宴会加载门（只影响过渡黑幕与输入锁，不影响任务阶段本身）。
+ *   · active：黑幕 / 鼠标占用 / 交互锁仍在，宴会真实场景在黑幕下继续渲染加载；
+ *   · progress：真实里程碑进度（0~1，单调；未就绪永远 <1）；
+ *   · ready / degraded：由 core/game/feastLoading.ts 的真实条件给出；
+ *   · reason：降级原因（timeout / asset-missing:* / gpu-failed）。
+ * 详细计数与时间戳只在只读 QA 快照里（window.__game.feastLoad()），不进存档。
+ */
+export interface FeastLoadState {
+    active: boolean;
+    progress: number;
+    ready: boolean;
+    degraded: boolean;
+    reason: string | null;
+}
+
+const IDLE_FEAST_LOAD: FeastLoadState = {
+    active: false,
+    progress: 0,
+    ready: false,
+    degraded: false,
+    reason: null,
+};
+
+/** 进入宴会：同一次 set 里落 phase + 拉起加载门，React 这批提交时黑幕已盖住 */
+function enteringFeastLoad(): FeastLoadState {
+    return { active: true, progress: 0, ready: false, degraded: false, reason: null };
+}
 
 /** 任务列表里的一行。 */
 export interface QuestLine {
@@ -48,9 +78,9 @@ interface GameState {
     phase: Phase;
 
     /* ── 任务① 写邀请函 ── */
-    /** 已经写完的邀请函数量（0..11）。 */
+    /** 已经写完的邀请函数量（0..10）。 */
     lettersWritten: number;
-    /** 11 封全写完、准备寄出。 */
+    /** 10 封全写完、准备寄出。 */
     lettersReady: boolean;
     /** 已经投进信箱。 */
     lettersSent: boolean;
@@ -126,10 +156,10 @@ interface GameState {
     toast: { text: string; sub: string } | null;
     /** 黑屏过渡（`null` = 不黑屏）。用于 NPC 大批刷新时遮住卡顿。 */
     fade: { title: string; sub: string } | null;
+    /** V21 宴会加载门（进入 feast 的那次状态变更里原子拉起，见 enteringFeastLoad）。 */
+    feastLoad: FeastLoadState;
 
     /* ── 动作 ── */
-    setPhase: (p: Phase) => void;
-
     startLetter: (i: number) => void;
     advanceLetterLine: (total: number) => void;
     finishLetter: () => void;
@@ -143,8 +173,6 @@ interface GameState {
     deliverQuest: (id: string) => void;
     /** 把「待切宴会」（`pendingFeast`）兑现成 `phase: 'feast'`。幂等，没 pending 时不动。 */
     commitPendingFeast: () => void;
-    /** 测试按钮「完成当前任务」（用户任务15）：只结算**已接取、未交付**的委托。 */
-    finishAcceptedQuests: () => void;
 
     cutCake: () => void;
     closePhoto: () => void;
@@ -163,6 +191,10 @@ interface GameState {
     showToast: (text: string, sub?: string, ms?: number) => void;
     clearToast: () => void;
     setFade: (f: { title: string; sub: string } | null) => void;
+    /** 只接受真实加载门的进度/就绪/降级；单调、且未 ready 时封顶 99%。 */
+    updateFeastLoad: (patch: Partial<Pick<FeastLoadState, 'progress' | 'ready' | 'degraded' | 'reason'>>) => void;
+    /** 黑幕与锁释放（保留最后一次结果供 QA 读取），下次进入宴会时重置。 */
+    finishFeastLoad: () => void;
 
     /** 全部重置（`?game=0` 或调试用）。 */
     reset: () => void;
@@ -189,6 +221,7 @@ const initial = {
     albumOpen: false,
     toast: null,
     fade: null,
+    feastLoad: IDLE_FEAST_LOAD,
 };
 
 /* ── Toast 自动消失（用户任务5）─────────────────────────────────────────
@@ -209,11 +242,14 @@ function stopToastTimer() {
     }
 }
 
-export const useGameStore2 = create<GameState>((set) => ({
+export const useGameStore2 = create<GameState>((set) => {
+    const saved = readQuestSave();
+    return {
     ...initial,
-    ...(readQuestSave() ?? {}),
-
-    setPhase: (p) => set({ phase: p }),
+    ...(saved ?? {}),
+    /* 带着 `phase: 'feast'` 的旧档重开页面时也要走真实的宴会加载门——
+       否则桌椅/角色会在资源就绪前直接亮出来。`done` 不重演加载。 */
+    feastLoad: saved?.phase === 'feast' ? enteringFeastLoad() : { ...IDLE_FEAST_LOAD },
 
     startLetter: (i) => set({ writingIndex: i, writingLine: 0 }),
 
@@ -221,7 +257,7 @@ export const useGameStore2 = create<GameState>((set) => ({
     advanceLetterLine: (total) =>
         set((s) => ({ writingLine: Math.min(s.writingLine + 1, total) })),
 
-    /** 当前这封写完 → 收进信封。11 封都写完则 `lettersReady`。 */
+    /** 当前这封写完 → 收进信封。10 封都写完则 `lettersReady`。 */
     finishLetter: () =>
         set((s) => {
             const n = Math.min(s.lettersWritten + 1, LETTERS.length);
@@ -243,11 +279,13 @@ export const useGameStore2 = create<GameState>((set) => ({
         }),
 
     acceptQuest: (id) =>
-        set((s) => (s.accepted.includes(id) ? s : { accepted: [...s.accepted, id] })),
+        set((s) => (!QUEST_IDS.has(id) || s.accepted.includes(id) ? s : { accepted: [...s.accepted, id] })),
 
     addCollect: (id, n = 1) =>
         set((s) => ({
-            collected: { ...s.collected, [id]: (s.collected[id] ?? 0) + n },
+            collected: QUEST_IDS.has(id)
+                ? { ...s.collected, [id]: (s.collected[id] ?? 0) + n }
+                : s.collected,
         })),
 
     /** 标记某一处采集点被采走。幂等：同一处重复采不会重复记。 */
@@ -259,7 +297,7 @@ export const useGameStore2 = create<GameState>((set) => ({
      *  兑现成 `phase: 'feast'`。原因见上面 `pendingFeast` 字段的注释。 */
     deliverQuest: (id) =>
         set((s) => {
-            if (s.delivered.includes(id)) return s;
+            if (!QUEST_IDS.has(id) || s.delivered.includes(id)) return s;
             const delivered = [...s.delivered, id];
             const all = delivered.length >= QUESTS.length;
             return {
@@ -270,56 +308,10 @@ export const useGameStore2 = create<GameState>((set) => ({
 
     commitPendingFeast: () =>
         set((s) =>
-            s.pendingFeast ? { pendingFeast: false, phase: 'feast' as Phase } : s,
+            s.pendingFeast
+                ? { pendingFeast: false, phase: 'feast' as Phase, feastLoad: enteringFeastLoad() }
+                : s,
         ),
-
-    /* ★ 2026-10-20 用户任务15：测试按钮「完成当前任务」。
-     *
-     * 与 `__game.deliverAll()` 的区别（**别混用**）：
-     *   `deliverAll()` 是验收探针 —— 不管接没接，14 条全塞进 `delivered`；
-     *   本动作只结算 `accepted` 里**还没交付**的那些，模拟玩家把接到的活干完。
-     *
-     * 采集/到访类必须**同时**补两本账，否则症状很迷惑：
-     *   · `collected[委托id]` 不补 → 任务列表进度不涨、`canDeliver` 仍 false；
-     *   · `picked[点id:下标]` 不补 → 地上那几株道具**还在**、互动点仍可点，
-     *     玩家会看到「任务已完成，但东西还能摘」的鬼画面。
-     *   一个点位有几个实例由 `pointXZ` 的长度决定（`POINT_SPOTS` 是唯一真值），
-     *   所以按长度整组写满，而不是只写一条。
-     *
-     * `talk` 类不看采集数（`canDeliver` 对它恒 false），直接算交付。 */
-    finishAcceptedQuests: () =>
-        set((s) => {
-            const todo = s.accepted.filter((id) => !s.delivered.includes(id));
-            if (!todo.length) return s;
-
-            const collected = { ...s.collected };
-            const picked = { ...s.picked };
-            const delivered = [...s.delivered];
-
-            for (const id of todo) {
-                const q = QUESTS.find((x) => x.id === id);
-                if (!q) continue;
-                if (q.kind !== 'talk') {
-                    const need = q.count ?? 1;
-                    if ((collected[id] ?? 0) < need) collected[id] = need;
-                    if (q.pointId) {
-                        const n = pointXZ(q.pointId).length;
-                        for (let i = 0; i < n; i++) picked[`${q.pointId}:${i}`] = true;
-                    }
-                }
-                delivered.push(id);
-            }
-
-            /* 凑满 14 条：**不在这里切场景** —— 走任务13 的 `pendingFeast`，
-             * 由 `GameLayer` 的兜底 effect 在没有对话时兑现（这个按钮没有对话）。 */
-            const all = delivered.length >= QUESTS.length;
-            return {
-                collected,
-                picked,
-                delivered,
-                ...(all ? { pendingFeast: true } : {}),
-            };
-        }),
 
     cutCake: () => set({ cakeCut: true }),
 
@@ -335,14 +327,17 @@ export const useGameStore2 = create<GameState>((set) => ({
      *    ② 反过来，`done` 是个**终态**，任何一张图的关闭都会把阶段重置回终态，
      *       将来若加了"从尾声回看照片"的功能，会把人踢回结局。
      *
-     *  现在：关照片只负责关照片；只有**正在 `feast`**（= 全部委托已交付、宴会进行中）
-     *  才顺带推进到 `done`。其他阶段保持不变，由各自的状态机决定何时推进。 */
+     *  现在：没有照片打开时原样返回，不写 `photoSeen`、不改 `phase`；
+     *  只有「正在 `feast`、已切蛋糕、且确实有照片打开」时，关图才标记
+     *  `photoSeen` 并推进到 `done`。未切蛋糕或其它阶段关图只收起照片，
+     *  不提前标 `photoSeen`，阶段由各自的状态机决定何时推进。 */
     closePhoto: () =>
-        set((s) => ({
-            photo: null,
-            photoSeen: true,
-            phase: s.phase === 'feast' ? 'done' : s.phase,
-        })),
+        set((s) => {
+            if (!s.photo) return s;
+            return s.phase === 'feast' && s.cakeCut
+                ? { photo: null, photoSeen: true, phase: 'done' as Phase }
+                : { photo: null };
+        }),
 
     openDialog: (npc, lines) => set({ dialog: { npc, lines, line: 0 } }),
 
@@ -355,7 +350,12 @@ export const useGameStore2 = create<GameState>((set) => ({
                  * （用户任务13）。同一 `set` 里清 dialog + 兑现 pendingFeast，
                  * 保证渲染时不会出现「对话还开着但场景已经切了」的中间态。 */
                 return s.pendingFeast
-                    ? { dialog: null, pendingFeast: false, phase: 'feast' as Phase }
+                    ? {
+                        dialog: null,
+                        pendingFeast: false,
+                        phase: 'feast' as Phase,
+                        feastLoad: enteringFeastLoad(),
+                    }
                     : { dialog: null };
             }
             return { dialog: { ...s.dialog, line: next } };
@@ -366,7 +366,12 @@ export const useGameStore2 = create<GameState>((set) => ({
     closeDialog: () =>
         set((s) =>
             s.pendingFeast
-                ? { dialog: null, pendingFeast: false, phase: 'feast' as Phase }
+                ? {
+                    dialog: null,
+                    pendingFeast: false,
+                    phase: 'feast' as Phase,
+                    feastLoad: enteringFeastLoad(),
+                }
                 : { dialog: null },
         ),
 
@@ -401,12 +406,32 @@ export const useGameStore2 = create<GameState>((set) => ({
     },
     setFade: (f) => set({ fade: f }),
 
+    updateFeastLoad: (patch) =>
+        set((s) => {
+            const cur = s.feastLoad;
+            if (!cur.active) return s;
+            const raw = typeof patch.progress === 'number' && Number.isFinite(patch.progress)
+                ? patch.progress : cur.progress;
+            /* 单调：进度只增不减；只有正常 ready 才允许 100%，降级/加载中封顶 99%。 */
+            const progress = Math.max(cur.progress, Math.min(1, Math.max(0, raw)));
+            const degraded = patch.degraded === true ? true : cur.degraded;
+            const ready = !degraded && (patch.ready === true ? true : cur.ready);
+            const nextProgress = ready ? 1 : Math.min(progress, 0.99);
+            const reason = patch.reason !== undefined ? patch.reason : cur.reason;
+            if (nextProgress === cur.progress && ready === cur.ready
+                && degraded === cur.degraded && reason === cur.reason) return s;
+            return { feastLoad: { ...cur, progress: nextProgress, ready, degraded, reason } };
+        }),
+    finishFeastLoad: () =>
+        set((s) => (s.feastLoad.active ? { feastLoad: { ...s.feastLoad, active: false } } : s)),
+
     reset: () => {
         stopToastTimer();
         set({ ...initial });
         clearQuestSave();
     },
-}));
+    };
+});
 
 /* Quest progress persists independently from the transient UI and world stores.
  * The whitelist is in questSave.ts; subscribing here covers every quest action. */
@@ -430,14 +455,14 @@ export function questLines(s: GameState): QuestLine[] {
         title: '写邀请函',
         desc: s.lettersSent
             ? '邀请函已全部寄出。'
-            : '在月亮上办生日会，得先把朋友们请来。去窗前的书桌写信吧。',
+            : '在月亮上办生日会，得先把朋友们请来。去月牙石桌写信吧。',
         progress: s.lettersSent
             ? '已完成'
             : `邀请函 ${w}/${LETTERS.length}`,
         done: s.lettersSent,
     });
 
-    /* 任务② 投递邀请函 —— 只在「11 封写完但还没寄」时出现 */
+    /* 任务② 投递邀请函 —— 只在「10 封写完但还没寄」时出现 */
     if (s.lettersReady && !s.lettersSent) {
         out.push({
             id: 'q_mail',
@@ -516,7 +541,7 @@ export function questOfNpc(npc: string): Quest | undefined {
     return QUESTS.find((q) => q.npc === npc);
 }
 
-/** 15 个 NPC 里哪些在「委托阶段」有活干（有委托的 14 个 + 派蒙挂在空身上）。 */
+/** 14 个 NPC 里哪些在「委托阶段」有活干（有委托的 13 个 + 派蒙挂在空身上）。 */
 export function npcsWithQuests(): string[] {
     return QUESTS.map((q) => q.npc);
 }
@@ -532,7 +557,7 @@ export function npcsWithQuests(): string[] {
  *
  * 用户 m02541 的流程原文（逐条对应）：
  *   「玩家进入世界，此时无任何NPC，无桌子，蛋糕，椅子等道具」
- *   「（写完 11 封）此时任务1：写邀请函完成，刷新任务2：投递邀请函」
+ *   「（写完 10 封）此时任务1：写邀请函完成，刷新任务2：投递邀请函」
  *   「完成后，所有NPC（站姿）按预定位置刷新」
  *   「所有委托完成后，站姿NPC隐藏，会场中央刷新坐姿NPC和桌子，蛋糕道具」
  *   「此时所有任务完成。NPC坐姿不变，蛋糕和桌子不变」
@@ -541,9 +566,9 @@ export function npcsWithQuests(): string[] {
 export interface SceneVisibility {
     /** 书桌：从进游戏第一帧就在（任务① 的目标），全程不消失。 */
     desk: boolean;
-    /** 信箱：11 封写完才出现 —— 用户要的是「先写信，再寄信」两步。 */
+    /** 信箱：10 封写完才出现 —— 用户要的是「先写信，再寄信」两步。 */
     mailbox: boolean;
-    /** 13 个采集点的道具：委托阶段才出现（任务① 时地图上应该是空的）。 */
+    /** 12 类采集点的道具：委托阶段才出现（任务① 时地图上应该是空的）。 */
     points: boolean;
     /** 站姿 NPC：**只有委托阶段**。最后一个委托交付完立刻隐藏。 */
     standNpc: boolean;

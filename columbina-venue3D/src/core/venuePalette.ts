@@ -31,10 +31,10 @@ export const VENUE = {
     sky: ['#52aab5', '#82d8da', '#b8f2ee', '#c4f7f0'] as const,
     /** 雾色必须等于天空地平那一档，否则远景会发黑 */
     fog: { color: '#c4f7f0', density: 0.003 },
-    /** 草叶尖端 / 根部 */
+    /** 草叶尖端 / 根部（红草地暖赭红 + 朱红暗部；材质里再收向暖莓红酒红与琥珀尖） */
     grass: {
-        tip: '#e07038',
-        base: '#7a3418',
+        tip: '#e38a6a',
+        base: '#6b2622',
         /* 参考库那套草叶材质参数（roughness .35 / metalness .5 / emissive #61ffef）是给
          * 夜色星空配的「潮湿金属感」，搬到亮青天下会糊出一层青白色绒光，
          * 与老线路线A的哑光草叶差得远。会场模式改成哑光、无自发光、弱环境反射。 */
@@ -43,10 +43,10 @@ export const VENUE = {
         emissive: '#000000',
         envMapIntensity: 0.35,
     },
-    /** 会场地面。取的是老线摆位表 `公用区\素材\wujien-layout.json` 的
+    /** 会场地面。取的是老线摆位表 `公用区\素材\道具\会场重建源\wujien-layout.json` 的
      *  `params.groundDisc = '#8f3c1a'`（红褐月沙），不是 `config.js` 那条通用灰蓝 —— 
      *  乌吉恩圈的地面本来就是红褐色的。 */
-    ground: '#8f3c1a',
+    ground: '#8e4420',
     /** 会场地面比参考库的荒原平整得多（老线是半径 34 m 的台地，中央 9.5 m 是净空），
      *  地形起伏大了废墟台座会被埋进土里。参考库缺省 1.5。 */
     terrainAmp: 0.55,

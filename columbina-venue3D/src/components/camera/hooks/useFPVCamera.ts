@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { Bone, Group, Vector3, Quaternion, Euler, MathUtils, Object3D } from 'three';
 import { useControls } from 'leva';
 import { useGameStore } from '../../../core/store/gameStore';
+import { FPV_GROUND_CLEARANCE, cameraGroundY } from '../groundClamp';
 
 interface UseFPVCameraOptions {
   characterRef: React.MutableRefObject<Group | null> | null;
@@ -252,6 +253,9 @@ export function useFPVCamera({
       offsetVec.set(config.offsetX, config.offsetY, config.offsetZ);
       offsetVec.applyQuaternion(quat);
       vec3.add(offsetVec);
+
+      // 视角限制（用户任务6）：贴坡/贴山壁时头部相机不得埋进地面或山体。
+      vec3.y = Math.max(vec3.y, cameraGroundY(vec3.x, vec3.z, FPV_GROUND_CLEARANCE));
 
       camera.position.copy(vec3);
       camera.quaternion.copy(quat);

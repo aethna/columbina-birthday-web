@@ -33,6 +33,7 @@ import { QNUM } from '../../core/utils/query';
 // ★ 环形布局的位置公式搬到 `core/venueRing.ts` —— 角色碰撞要复算**同一个圆**，
 //   两边各写一份迟早会错位（撞空气 / 从树里穿过去）。
 import { hash01, ringAt, ringCfg } from '../../core/venueRing';
+import { buildRingCanopies, loadRingCanopyTexture, type RingTree } from './ringCanopy';
 
 /** `?real=0` 退回原神那套 OBJ 道具（对照用） */
 export const REAL_ON = QNUM('real', 1)! > 0;
@@ -312,6 +313,7 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
 
     const group = new THREE.Group();
     group.name = 'venue-props-real';
+    const trees: RingTree[] = [];
 
     // ── 样品图模式：把每件素材一字排开 ──
     // ⚠️ 第一版格宽用 `h*1.6+0.5`，13 件排到 **61.5 米**，走出了地面圆盘，
@@ -336,6 +338,11 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
         return group;
     }
 
+    // 冠层图集异步载入；缺图/加载失败时返回 null，树环照常保留原树。
+    const atlas = LEAF_ON && RING_N > 0
+        ? loadRingCanopyTexture().catch(() => null)
+        : null;
+
     const place = async (key: string, sx: number, sz: number, h: number, _salt: number,
                          rot: number | null, pos: [number, number, number], sxz = 1) => {
         const g = await getAsset(key);
@@ -353,6 +360,23 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
         holder.scale.set(h * sxz, h, h * sxz);
         holder.add(g.clone(true));
         group.add(holder);
+        if (ASSETS[key]?.kind === 'tree') {
+            // 用已缩放/旋转后的真实包围盒取冠顶和冠幅，不改树本身。
+            try {
+                holder.updateMatrixWorld(true);
+                const box = new THREE.Box3().setFromObject(holder);
+                trees.push({
+                    x: pos[0],
+                    z: pos[2],
+                    h,
+                    top: box.max.y,
+                    width: Math.max(box.max.x - box.min.x, box.max.z - box.min.z),
+                    asset: key,
+                });
+            } catch (e) {
+                sb.push(`[venue-real] 树冠包围盒失败，沿用原树: ${e}`);
+            }
+        }
         return true;
     };
 
@@ -408,6 +432,28 @@ async function buildReal(sb: string[]): Promise<THREE.Group> {
             if (ok) ruinN++;
         }
         sb.push(`[venue-real] ?ruin=1：建筑加回来 ${ruinN} 件`);
+    }
+
+    if (atlas) {
+        const tex = await atlas;
+        if (!tex) {
+            sb.push('[venue-real] 树冠图集未就绪，沿用原树');
+        } else if (!trees.length) {
+            tex.dispose();
+        } else {
+            try {
+                const canopy = buildRingCanopies(trees, tex);
+                if (canopy) {
+                    group.add(canopy);
+                    sb.push(`[venue-real] 树冠：${trees.length} 棵 × 2~3 层，图集合批`);
+                } else {
+                    tex.dispose();
+                }
+            } catch (e) {
+                tex.dispose();
+                sb.push(`[venue-real] 树冠构建失败，沿用原树: ${e}`);
+            }
+        }
     }
 
     return group;

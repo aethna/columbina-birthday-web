@@ -32,9 +32,9 @@
  *   ?flowerdebug=1   打印丛数 / 朵数 / 被避让区丢掉的朵数
  *   ?meadow=0        月坑切回本文件原有的蓝喇叭花与原土壤；默认用白枝Siraeda的月夜花海
  *   ★ task-17 坑内花盘：`?craterflora=0` 关掉坑内那一片；`?craterfcluster=<n>` 丛数（6~48）
- *   ★ round6-t2 坑内对色：`?crtint=r,g,b` 花瓣基色乘子（线性）；
+ *   ★ 坑内对色（V00 原参数）：`?crtint=r,g,b` 花瓣基色乘子（线性）；
  *      `?cremiss=r,g,b` 自发光颜色；`?emissk=<n>` 自发光强度；
- *      `?crateremiss=0` 关掉坑内额外发光与乘子（会场花本来就不受这些影响）
+ *      `?crateremiss=0` 关掉坑内发光克隆，回退 V00 原基材（会场花不受影响）
  *
  * ── 素材（不再重新建模）────────────────────────────────────────────────
  * `public/venue/flowers/blue_trumpet.glb`：单朵，5,376 三角面 / 512×512 贴图，
@@ -148,41 +148,23 @@ const TILT_MAX = (6 * Math.PI) / 180;
 const EMISSIVE_RGB: [number, number, number] = [0.10, 0.42, 1.0];
 // 0.9 会把花冠压成一个纯蓝剪影（形状全丢），0.45 才看得出「喇叭」和「花喉」
 const EMISSIVE_INTENSITY = 0.45;
+/** 会场喇叭花基色：贴图本身偏青，乘向蓝紫（月夜手绘花枝；只动颜色不改花位）。 */
+const VENUE_TINT_RGB: [number, number, number] = [1.10, 0.84, 1.32];
+/** 会场自发光：保持现有蓝紫会场观感，与月坑原基材隔离。 */
+const VENUE_EMISSIVE_RGB: [number, number, number] = [0.22, 0.18, 1.0];
+const VENUE_EMISSIVE_INTENSITY = 0.42;
 
-/* ★★ 2026-10-22 round6-t2：坑内花重新对色到 `花.png`。
- *
- * 旧值 `[0.82,1.0,1.0] × 4.20×CRATER_LEVEL(=2.1)` 是**近白的青**（R 只比 B 低 18%），
- * 又叠在贴图本身的青蓝上 —— 俯视坑底实测花瓣均值被洗成 RGB(150,199,216)
- * （色相 196°、饱和 0.33），参考图是 (43,110,213)/216°/0.80：**洗白=饱和丢失**，
- * 不是色相跑偏。参考图花喉 (105,188,249) 才是那个「亮青」。
- *
- * 于是坑内拆成两件事：
- *   ① `CRATER_TINT_RGB` 乘在 `matGlow.color` 上（只影响坑内那份 clone，
- *      会场花逐位不变）——贴图均值 (26,164,208) 的 G 太胖、R 太瘦，
- *      乘完线性 (1.34,0.85,1.45) 才落到参考图的深蓝花瓣；
- *   ② 自发光只补 B（R/G 压到近 0），强度从 2.1 降到 0.55 ——
- *      加法发光是「加亮」不是「上色」，给多了就是洗白。
- *   `?crateremiss=0` ⇒ 0（用会场那份 0.45，不再额外发光，也不上 tint）。
- *
- * ── 这套数是实测扫出来的，别按 sRGB 直觉改 ──────────────────────────
- * 迭代顺序：`?emissk` 扫强度 ⇒ 发现饱和随强度单调塌、色相往 197° 跑
- * ⇒ `?crtint`/`?cremiss` 扫通道比 ⇒ 落点如下（俯视 `cam=0,45,-196`，
- * 900×900，花瓣 = 花像素亮度下 80 分位腐蚀核心）：
- *   花瓣均值 RGB(46.5,109.0,204.9) 色相 216.7° 饱和 0.78
- *   基准     RGB(43,110,213)       色相 216°   饱和 0.80
- *   逐通道偏差 +8.1% / -0.9% / -3.8%（窗口 ±15%）
- * 近机位（`cam=0,2,-186`）花喉/花瓣比 = 3.95 / 1.28 / 1.16，
- * 参考图 2.44 / 1.71 / 1.17 —— R 的分离比参考更狠、G 略欠，
- * 视野里仍是「深蓝花瓣 + 亮青花喉」。**别为了 G 的比值去抬
- * `CRATER_EMISS_RGB[1]`**：G 自发光对亮部（花喉）放大 2.26×、对花瓣
- * 只有 1.0×，抬一点花瓣色相就从 216° 掉到 204°（实测 g/h/m 三组都这样），
- * 深蓝先塌、对比反而更假。 */
+/* ★★ 月坑花恢复 V00 原参数（单一蓝色花，不叠加任何会场染色）：
+ *   ① `CRATER_TINT_RGB` 乘在 `matGlow.color` 上（V00 原值 1.34,0.85,1.45）；
+ *   ② 自发光用 V00 `CRATER_EMISS_RGB`（0.22,0.14,1.0），强度沿用 V00 的
+ *      `1.10 × CRATER_LEVEL`（默认 0.55）。
+ *   `?crateremiss=0` ⇒ 不建 `matGlow`，回退 V00 原基材 `mat`（不是会场材质）。 */
 const CRATER_EMISS_RGB: [number, number, number] = QVEC('cremiss', [0.22, 0.14, 1.0]);
-// 1.10 × CRATER_LEVEL(=0.5 默认) = 0.55，是上面那组实测的落点。
+// 1.10 × CRATER_LEVEL(=0.5 默认) = 0.55，是 V00 的落点。
 // 保留「跟着 CRATER_LEVEL 一起动」的语义（?craterlevel 仍是统一亮度旋钮）。
 const CRATER_EMISS_BASE = 1.10 * CRATER_LEVEL;
 const CRATER_EMISS_INT = QNUM('crateremiss', 1)! > 0 ? (QNUM('emissk') ?? CRATER_EMISS_BASE) : 0;
-/** 坑内花的基色乘子（线性）。只给 `matGlow`，会场花不受影响。`?crtint=r,g,b` 可调。 */
+/** 坑内花的基色乘子（线性，V00 原值）。只给 `matGlow`，会场花不受影响。`?crtint=r,g,b` 可调。 */
 const CRATER_TINT_RGB: [number, number, number] = QVEC('crtint', [1.34, 0.85, 1.45]);
 
 /** 贴地下沉量（米）。地形是起伏的、花又是「平底」的，稍微压进土里 1 cm
@@ -518,13 +500,18 @@ function planCraterAll(): { spots: FlowerSpot[]; clusters: ClusterPlan[]; droppe
 /** 建好之后**由本组件独占**的 GPU 资源（几何/材质/贴图各一份，所有丛共享）。 */
 interface Assets {
     geo: THREE.BufferGeometry;
+    /** V00 原基材（无会场染色）：坑内「原图原 mat」与 `matGlow` 的克隆底。 */
     mat: THREE.MeshStandardMaterial;
+    /** 会场蓝紫材质：保留现有 `VENUE_TINT_RGB` 与自发光，供会场实例使用。 */
+    matVenue: THREE.MeshStandardMaterial;
     /** 材质上挂着的贴图（clone 是浅拷贝，贴图对象仍是共享引用 —— 但这份 glb
      *  只被这里加载过，所以由这里负责释放，不会误伤别人）。 */
     textures: THREE.Texture[];
     baseScale: number;
     /** 月坑专用「亮一档」材质（task-19 任务3：喇叭花自发光）；`?crateremiss=0` 时为 null。 */
     matGlow: THREE.MeshStandardMaterial | null;
+    /** 暖色花枝（按 3 号参考：一部分喇叭花橘红花瓣 + 淡金芯），仅会场使用。 */
+    matWarm: THREE.MeshStandardMaterial | null;
 }
 
 /** 一片花丛的装配结果：`ims` 里每个网格 = 一丛（可见性按丛剔除）。 */
@@ -564,6 +551,37 @@ function pickMesh(root: THREE.Object3D): THREE.Mesh | null {
  *   原因：按丛拆网格做可见性剔除（task-15 的 `R_VIS` 40 m）会把网格数从 2 涨到 ~48，
  *   如果每一份都 clone 材质和贴图，就是 48 份 512² 贴图上传，纯浪费显存。
  */
+/** 3 号参考：把蓝色喇叭花贴图按亮度重映射为橘红→淡金白（花瓣橘红、亮花芯淡金），
+ *  只在内存里生成一张 256² 纹理，不改原素材、不增 draw call。 */
+function warmPetalMap(src: THREE.Texture): THREE.Texture | null {
+    if (typeof document === 'undefined') return null;
+    const image = src.image as (CanvasImageSource & { width?: number; height?: number }) | undefined;
+    if (!image) return null;
+    const w = image.width || 256, h = image.height || 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0, w, h);
+    const px = ctx.getImageData(0, 0, w, h);
+    const d = px.data;
+    for (let i = 0; i < d.length; i += 4) {
+        const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+        let r: number, g: number, b: number;
+        if (l < 0.55) { const k = l / 0.55; r = 128 + 104 * k; g = 30 + 66 * k; b = 22 + 26 * k; }
+        else { const k = Math.min(1, (l - 0.55) / 0.45); r = 232 + 23 * k; g = 96 + 120 * k; b = 48 + 100 * k; }
+        d[i] = r; d[i + 1] = g; d[i + 2] = b;
+    }
+    ctx.putImageData(px, 0, 0);
+    const out = new THREE.CanvasTexture(canvas);
+    out.colorSpace = src.colorSpace;
+    out.flipY = src.flipY;
+    out.wrapS = src.wrapS; out.wrapT = src.wrapT;
+    out.minFilter = src.minFilter; out.magFilter = src.magFilter;
+    out.needsUpdate = true;
+    return out;
+}
+
 function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
     gltfRoot.updateMatrixWorld(true);
 
@@ -603,9 +621,9 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
     }
     const mat: THREE.MeshStandardMaterial & { specularMap?: THREE.Texture | null } = (srcMat as THREE.MeshStandardMaterial).clone();
 
-    /* 夜光：花喉的亮蓝在贴图上已经烘好了，这里只补一点自发光把蓝「抬」起来。
+    /* 夜光（V00 原参数）：花喉的亮蓝在贴图上已经烘好了，这里只补一点自发光把蓝「抬」起来。
        `emissiveMap = map` ⇒ 自发光强度按贴图明暗走（花瓣暗、花喉亮），
-       比整朵纯色发光自然得多。 */
+       比整朵纯色发光自然得多。这份 `mat` 保持 V00 原样（不染会场色）。 */
     if (mat.emissive) {
         mat.emissive.setRGB(EMISSIVE_RGB[0], EMISSIVE_RGB[1], EMISSIVE_RGB[2]);
         mat.emissiveMap = mat.map;
@@ -613,9 +631,21 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
     }
     mat.needsUpdate = true;
 
+    /* 会场蓝紫材质：从 V00 原基材 clone 后只染会场这一份，月坑与会场的
+       `?crateremiss=0` 回退路径都不使用它（见 makeInstances）。 */
+    const matVenue = mat.clone() as THREE.MeshStandardMaterial;
+    matVenue.color.setRGB(VENUE_TINT_RGB[0], VENUE_TINT_RGB[1], VENUE_TINT_RGB[2]);
+    if (matVenue.emissive) {
+        matVenue.emissive.setRGB(VENUE_EMISSIVE_RGB[0], VENUE_EMISSIVE_RGB[1], VENUE_EMISSIVE_RGB[2]);
+        matVenue.emissiveMap = matVenue.map;
+        matVenue.emissiveIntensity = VENUE_EMISSIVE_INTENSITY;
+    }
+    matVenue.needsUpdate = true;
+
     /* ★ 2026-10-20 task-19（用户 m02364 任务 3「喇叭花加自发光」）：
        月坑那片花要**亮一档**，会场那片保持原样（lead 要求坑外逐位不变）⇒
-       单独 clone 一份 `matGlow` 只给坑内实例用。`?crateremiss=0` 时整个不建。 */
+       单独 clone 一份 `matGlow` 只给坑内实例用。`?crateremiss=0` 时整个不建，
+       坑内回退 `mat`（V00 原基材），绝不回退到会场 `matVenue`。 */
     let matGlow: THREE.MeshStandardMaterial | null = null;
     if (CRATER_EMISS_INT > 0) {
         matGlow = mat.clone() as THREE.MeshStandardMaterial;
@@ -634,14 +664,29 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
         matGlow.needsUpdate = true;
     }
 
+    const warmTex = mat.map ? warmPetalMap(mat.map) : null;
+    let matWarm: THREE.MeshStandardMaterial | null = null;
+    if (warmTex) {
+        matWarm = mat.clone();
+        matWarm.color.setRGB(1, 1, 1);
+        matWarm.map = warmTex;
+        if (matWarm.emissive) {
+            matWarm.emissive.setRGB(0.95, 0.46, 0.22);
+            matWarm.emissiveMap = warmTex;
+            matWarm.emissiveIntensity = 0.36;
+        }
+        matWarm.needsUpdate = true;
+    }
+
     const textures: THREE.Texture[] = [];
     const seen = new Set<THREE.Texture>();
     for (const key of TEX_SLOTS) {
         const t = mat[key];
         if (t && !seen.has(t)) { seen.add(t); textures.push(t); }
     }
+    if (warmTex) textures.push(warmTex);
 
-    return { geo, mat, matGlow, textures, baseScale };
+    return { geo, mat, matVenue, matGlow, matWarm, textures, baseScale };
 }
 
 /**
@@ -651,8 +696,13 @@ function prepareAssets(gltfRoot: THREE.Object3D): Assets | null {
  * 实例却铺在几十米外 —— 不重算的话相机一转整片花就被视锥剔掉，表现是「花一闪一闪」。
  * 这比 `Forest.tsx:271` 那种直接 `frustumCulled=false` 更省。
  */
-function makeInstances(a: Assets, spots: FlowerSpot[], name: string, glow = false): THREE.InstancedMesh {
-    const im = new THREE.InstancedMesh(a.geo, glow && a.matGlow ? a.matGlow : a.mat, spots.length);
+function makeInstances(a: Assets, spots: FlowerSpot[], name: string, crater = false, warm = false): THREE.InstancedMesh {
+    /* 坑内（crater）只走 V00 原基材 / 坑内发光材质，无暖色分支；
+       会场走蓝紫 `matVenue`，暖色枝只允许出现在会场。 */
+    const mat = crater
+        ? (a.matGlow ?? a.mat)
+        : (warm ? (a.matWarm ?? a.matVenue) : a.matVenue);
+    const im = new THREE.InstancedMesh(a.geo, mat, spots.length);
     im.name = name;
     // 本项目不开阴影（AGENT.md），显式关掉：免得哪天开了阴影才发现花在投影
     im.castShadow = false;
@@ -677,12 +727,18 @@ function makeInstances(a: Assets, spots: FlowerSpot[], name: string, glow = fals
     return im;
 }
 
+/** 按丛心确定性选出一部分暖色花枝（橘红/淡金），其余保持蓝紫。 */
+function isWarmCluster(x: number, z: number): boolean {
+    const h = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+    return h - Math.floor(h) < 0.34;
+}
+
 /** 装配一片花丛：`groups` 每项 = 一丛（`cx/cz` 是丛心，用于按丛做可见性剔除）。 */
 function build(
     gltfRoot: THREE.Object3D,
     groups: { cx: number; cz: number; spots: FlowerSpot[] }[],
     prefix: string,
-    glow = false,
+    crater = false,
 ): Built | null {
     const a = prepareAssets(gltfRoot);
     if (!a) return null;
@@ -693,7 +749,7 @@ function build(
     const ims: THREE.InstancedMesh[] = [];
     for (const g of groups) {
         if (!g.spots.length) continue;
-        const im = makeInstances(a, g.spots, `${prefix}-im-${ims.length}`, glow);
+        const im = makeInstances(a, g.spots, `${prefix}-im-${ims.length}`, crater, !crater && isWarmCluster(g.cx, g.cz));
         /* 丛心挂到 userData 上：`useFrame` 里按它判 `outsideVis`（不额外存一份表，
            免得网格与坐标表错位）。 */
         im.userData.clusterX = g.cx;
@@ -706,7 +762,9 @@ function build(
         a.geo.dispose();
         for (const t of a.textures) t.dispose();
         a.mat.dispose();
+        a.matVenue.dispose();
         a.matGlow?.dispose();
+        a.matWarm?.dispose();
         return null;
     }
     return { group, ims, assets: a };
@@ -728,7 +786,9 @@ function disposeBuilt(b: Built): void {
     b.assets.geo.dispose();
     for (const t of b.assets.textures) t.dispose();
     b.assets.mat.dispose();
+    b.assets.matVenue.dispose();
     b.assets.matGlow?.dispose();
+    b.assets.matWarm?.dispose();
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -772,7 +832,7 @@ function toGroups(
     return [{ cx: sx / n, cz: sz / n, spots }];
 }
 
-async function loadMeadow() {
+async function loadMeadow(): Promise<THREE.Group> {
     return buildField(await meadowAsset(), qualityProfile.tier, SEED);
 }
 

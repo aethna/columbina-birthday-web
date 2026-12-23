@@ -6,16 +6,13 @@
  * 描边/UID 都在），要求「建模放进月壤的坑里」。
  * 但**不用建模，也不用 AI 图生 3D** —— 真素材就在本机：
  *
- *   `公用区/素材/yq_probe/Mesh/Property_Ani_Prop_MoonShip_01_Lod0.obj`   1,026,596 B  7,536 三角面
- *   `公用区/素材/yq_probe/Texture2D/Property_Ani_Prop_MoonShip_01_Diffuse.png`  606,209 B
- *   `公用区/素材/yq_probe/Texture2D/Property_Ani_Prop_MoonShip_01_Normal.png`   839,893 B
- *   `公用区/素材/yq_probe/Texture2D/Property_Ani_Prop_MoonShip_01_SMBE.png`     352,432 B
+ *   原始解包源现整理在 `公用区/素材/道具/原神解包源/月船/`：Lod0 OBJ、Diffuse、Normal。
+ *   当前打包导入仍使用逐字节相同的 `src/assets/moonship/` 副本；`?ship=1` 才显示。
  *
  * 判定依据：`MoonShip_01_Diffuse` 打开就是**白象牙船身 + 淡紫面板 + 金色镶边 +
  * 青/紫宝石核心**，与参考图逐项对得上；而 `MoonShip_02_Diffuse` 是一张
  * **云朵/树叶的 sprite 图集**（那是别的东西，不是船）。所以取 01。
- * 另有 `Eff_Model_Quest_MoonShip_Glow_01..07` / `_Wave_01..04` 七组辉光壳，
- * 那是原神拿来叠光效的，本轮先不用（见「还留着的」）。
+ * 另有 SMBE、碰撞网格及LOD模型不参与当前实现，已从原始解包目录清理。
  *
  * 这正好落实用户 m01242 定下的方向：「总不能写实海面、月球风格地貌全网没有能用的，
  * 一定要你从头建模？」——**能捡现成的就捡现成的**。（会场那边也一样，见 `VenuePropsReal.tsx`。）

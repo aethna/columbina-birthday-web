@@ -62,7 +62,7 @@ const CONE_R = 0.22;
 const SHAFT_H = 0.38;
 const SHAFT_R = 0.06;
 
-/** 按 id 索引 14 条委托。帧内用 `QUESTS.find(cb)` 会每帧新建一个闭包，所以先建表。 */
+/** 按 id 索引 13 条委托。帧内用 `QUESTS.find(cb)` 会每帧新建一个闭包，所以先建表。 */
 const QUEST_BY_ID: Record<string, (typeof QUESTS)[number]> = {};
 for (const q of QUESTS) QUEST_BY_ID[q.id] = q;
 

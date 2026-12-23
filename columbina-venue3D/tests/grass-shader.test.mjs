@@ -29,6 +29,31 @@ registerHooks({
 });
 globalThis.window = {location: {search: '?perf=1'}};
 
+// Parse only the vertex output struct (inputs are also @location and must not be
+// confused with interpolants). WebGPU guarantees 16 vertex output locations per
+// stage; scene lighting/shadows add engine interpolants on top of these, so the
+// grass material itself must stay well below the hard limit.
+function assertVertexOutputs(shader, label) {
+    const struct = shader.match(/struct VaryingsStruct \{([\s\S]*?)\};/);
+    assert.ok(struct, `${label}: 缺少 VaryingsStruct`);
+    const outputs = [...struct[1].matchAll(/@location\(\s*(\d+)\s*\)\s*(\w+)\s*:\s*([^,\n]+)/g)]
+        .map(([, location, name, type]) => ({ location: Number(location), name, type: type.trim() }));
+    assert.ok(outputs.length >= 6, `${label}: 顶点输出数量异常 ${outputs.length}`);
+    const seen = new Set();
+    for (const { location, name } of outputs) {
+        assert.ok(Number.isInteger(location) && location >= 0 && location < 16,
+            `${label}: 顶点输出 ${name} @location(${location}) 必须 <16（WebGPU 硬件上限）`);
+        assert.ok(!seen.has(location), `${label}: 顶点输出 location ${location} 重复`);
+        seen.add(location);
+    }
+    const max = Math.max(...seen);
+    // Sanity check: after packing (blade vec4 + biome vec4) the CPU-built shader
+    // peaks at location 11. Keep >=4 locations of headroom for real-device
+    // lighting/shadow interpolants; the mobile log failed at nodeVarying16.
+    assert.ok(max <= 12, `${label}: 最大顶点输出 location ${max} 过高，真实设备缺少内置 varying 余量`);
+    return outputs;
+}
+
 for (const tier of ['balanced', 'low', 'high']) test(`${tier}: 实际 reset、裁剪提交与三档 WGSL 构图；静止也保留动态风`, async () => {
     const load = name => import(`${src}${name}.ts?${tier}`);
     const grass = name => load(`components/grass/${name}`);
@@ -122,6 +147,7 @@ for (const tier of ['balanced', 'low', 'high']) test(`${tier}: 实际 reset、�
             const geo = createBladeGeometry(lod.segments, lod.cluster);
             const { material } = createGrassMaterial(resources.grassData, lod.indices, uniforms.material, lod.cluster);
             const b = build(new Mesh(geo, material));
+            assertVertexOutputs(b.vertexShader, `${tier}/lod${lod.segments}`);
             assert.ok(b.uniforms.vertex.some(u => u.node === uTime));
             assert.ok(b.uniforms.vertex.some(u => u.node.value === mineralTexture),'草尖跟随草坡色带');
             assert.ok(b.uniforms.vertex.some(u => u.node === uSunDir),'每一档都应随太阳方向改变地块明暗');
@@ -185,6 +211,11 @@ test('真实任务阶段只在可见目标下压草，拾取及 NPC 换桌后刷
         assert.equal(height([12,5]), 255);
         assert.ok(height(BANQUET_XZ) > 0 && height(BANQUET_XZ) < 128);
         assert.ok(height([2.8,-6.61]) < 128);
+        // 宴会周边压草：内圈（椅脚/椅背）约 10%，外圈 2.25 m 软坡，5.6 m 外恢复原高。
+        const at = (r) => height([r, -6.61]);
+        assert.ok(at(2.82) <= 40 && at(3.3) <= 40, `椅脚/椅背草高 ${at(2.82)}/${at(3.3)}`);
+        assert.ok(at(4.5) > at(3.3) && at(4.5) < 200, `软坡中段 ${at(4.5)}`);
+        assert.equal(at(5.8), 255, '宴会压草外圈之外应恢复原高');
     } finally {
         field.texture.dispose();
     }

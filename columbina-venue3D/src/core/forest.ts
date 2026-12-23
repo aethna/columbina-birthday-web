@@ -597,13 +597,14 @@ function slopeAt(x: number, z: number): number {
 }
 
 /** 一个 chunk 内的全部候选点。`push` 收集通过的件。 */
-function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: number, push: (p: ForestProp) => void, canopy = false): void {
+function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: number, push: (p: ForestProp) => void, canopy = false, slabsOnly = false): void {
     // 先在母图上完成准入、坡度、格心采样，最终只平移输出坐标。32m 分区整除两轴。
     const x0 = tdiff(cx * CHUNK,0), z0 = wrapZ(cz * CHUNK);
     const shiftX=cx*CHUNK-x0, shiftZ=cz*CHUNK-z0;
     const cull2 = CULL_R * CULL_R;
 
     for (const {layer:L,cols,rows,dx,dz} of grids) {
+        if (slabsOnly && !L.pool.includes('f_slab')) continue;
         if (canopy && !L.leafy) continue;
         // Enumerate intersecting cells, but only the tile containing the jittered
         // root owns it. Adjacent 32 m tiles used to emit the same edge cells twice.
@@ -618,7 +619,7 @@ function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: 
                 if (x < x0 || x >= x0 + CHUNK || z < z0 || z >= z0 + CHUNK) continue;
                 const ddx = x - (camX-shiftX), ddz = z - (camZ-shiftZ);
                 const d2 = ddx * ddx + ddz * ddz;
-                if (!canopy && d2 > cull2) continue;
+                if (!canopy && !slabsOnly && d2 > cull2) continue;
 
                 // 乔木按地图的连续色带形成林窗和密林。近景与远景在同一根位做一次确定性筛选。
                 const th = L.leafy ? treeProbability(x,z,seed)
@@ -632,7 +633,7 @@ function collectChunk(cx: number, cz: number, seed: number, camX: number, camZ: 
                  *   ⚠️ 盐用 `97531`，是这层**没用过**的通道 —— 复用别的盐会跟出件概率耦合。
                  *   ⚠️ 放在 `cull2` 之后、`forestWeight` 之前：这几步都能 `continue`，
                  *      先做最便宜的平方比较。 */
-                const keep = canopy ? 1 : distanceKeep(d2);
+                const keep = canopy || slabsOnly ? 1 : distanceKeep(d2);
                 if (keep < 1.0 && pcg(seed + L.id * 97531, wgi, wgj) > keep) continue;
 
                 // 会场 / 月球之内不出件；边缘按权重淡出（不出现一圈硬边界）
@@ -746,4 +747,9 @@ export function collectForest(camX: number, camZ: number, seed: number, push: (p
         }
     }
     return n;
+}
+
+// 地图只取消相机距离裁剪，沿用实体的格点、种子、坡度和场地排除规则。
+export function collectMapSlabs(cx: number, cz: number, push: (p: ForestProp) => void) {
+    collectChunk(cx, cz, ACTIVE_FOREST_SEED, 0, 0, push, false, true);
 }

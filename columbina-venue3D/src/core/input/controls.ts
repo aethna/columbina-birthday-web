@@ -27,7 +27,9 @@ class LockableInputSystem extends InputSystem<GameAction> {
 
   setLocked(locked: boolean): void {
     this.locked = locked;
-    if (locked) this.clearJump();
+    /* 上锁时把按住的键/摇杆轴一并清掉：否则黑幕加载期间松开的键不会再发 keydown，
+       解锁后残留的按下态会让人物自己走起来。跳跃是边沿锁存，也一起清。 */
+    if (locked) this.reset();
   }
 
   // 短按可能完全落在两帧之间；锁存上升沿，长按另读 isPressed。

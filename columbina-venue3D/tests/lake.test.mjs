@@ -31,12 +31,12 @@ const { x: cx, z: cz } = wr.CRATERS[0];
 const at = (r, a = 0) => polar(a, r, cx, cz);
 const close = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
 
-test('月湖保留飞船干岛和四个任务点的膝下浅水，深水实际到 2~3 m', () => {
+test('月湖保留飞船干岛和三个任务点的膝下浅水，深水实际到 2~3 m', () => {
     for (const r of [0, 15, 22, 24, 25, 61, 70]) {
         assert.equal(water.pondDepthAt(...at(r)), 0, `r=${r}`);
         assert.equal(water.inPond(...at(r)), false);
     }
-    for (const name of ['lamp', 'spring', 'fish', 'water']) {
+    for (const name of ['lamp', 'fish', 'water']) {
         const p = pointXZ1(name);
         close(water.pondRadiusAt(...p), 29);
         close(water.pondDepthAt(...p), 0.30);
@@ -88,7 +88,7 @@ test('整图原点与 UI 一致，月湖深浅、浅滩和中心岛分别着色'
     }
     const deep = color(at(45));
     assert.ok(deep[2] > deep[0] + 50, `深水 ${deep}`);
-    for (const p of [pointXZ1('spring'), at(45, 20)]) {
+    for (const p of [pointXZ1('water'), at(45, 20)]) {
         const shallow = color(p);
         assert.ok(shallow[1] > deep[1] + 35 && shallow[2] > shallow[0] + 50, `浅滩 ${shallow}`);
     }

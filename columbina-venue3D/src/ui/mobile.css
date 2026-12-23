@@ -1,0 +1,271 @@
+/* ═══════════════════════════════════════════════════════════════════════
+ * 手机端紧凑 HUD（任务 11，2026-12-22）
+ *
+ * 由 DeviceDetector 根据 isMobile（触屏 || 视口宽 <768）给 <html> 加 `.ui-compact`。
+ * 只做「缩放 / 贴边 / 不互相压住」，不改任何交互语义：
+ *   · 左上小地图缩小并贴边，给左下摇杆让位；
+ *   · 右侧任务列表收窄压低（头部可点收起），不再压住跳跃钮；
+ *   · 底部 PhotoBar 图标缩小、贴右下安全区；BGM 钮挪到 PhotoBar 上方；
+ *   · 跳跃钮缩到 64px，放在 PhotoBar 之上、右侧安全区内；
+ *   · 互动提示变紧凑，触屏时提示条本身就是可点按钮（见 InteractHint.tsx）。
+ * 所有规则都带 `.ui-compact` 前缀并 `!important`，因为组件样式写在 inline style 里。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── 小地图（MiniMap.tsx 根节点）────────────────────────── */
+.ui-compact .ui-minimap {
+    pointer-events: auto !important;
+    left: max(8px, env(safe-area-inset-left)) !important;
+    top: max(8px, env(safe-area-inset-top)) !important;
+    transform: scale(0.68) !important;
+    transform-origin: top left !important;
+}
+
+/* 手机屏太窄，全屏四角饰纹隐去，保留各面板内部饰纹即可 */
+.ui-compact .hud-ornaments { display: none !important; }
+
+/* ── 任务列表（QuestList.tsx）───────────────────────────── */
+.ui-compact .ui-quest {
+    right: max(8px, env(safe-area-inset-right)) !important;
+    top: max(8px, env(safe-area-inset-top)) !important;
+    width: min(196px, 32vw) !important;
+}
+.ui-compact .ui-quest .quest-card {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: calc(100vh - 172px);
+    max-height: calc(100dvh - max(8px, env(safe-area-inset-top)) - max(6px, env(safe-area-inset-bottom)) - 158px);
+    padding: 7px 9px 8px !important;
+    border-radius: 8px !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+}
+.ui-compact .ui-quest .quest-head {
+    cursor: pointer;
+    padding: 2px 0 !important;
+    gap: 5px !important;
+}
+.ui-compact .ui-quest .quest-title {
+    font-size: 12px !important;
+}
+.ui-compact .ui-quest .quest-scroll {
+    margin-top: 4px !important;
+    min-height: 0;
+    max-height: none !important;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    padding-right: 2px !important;
+}
+.ui-compact .ui-quest .quest-row {
+    margin-top: 3px !important;
+    padding: 3px 4px !important;
+    border-radius: 6px !important;
+}
+.ui-compact .ui-quest .quest-desc {
+    font-size: 10.5px !important;
+    line-height: 1.35 !important;
+}
+.ui-compact .ui-quest .quest-badge {
+    font-size: 10px !important;
+    padding: 0 4px !important;
+    border-radius: 5px !important;
+}
+.ui-compact .ui-quest .quest-done {
+    margin-top: 10px !important;
+}
+.ui-compact .ui-quest .quest-mark { height: 12px !important; }
+.ui-compact .ui-quest .quest-crest { width: 11px !important; height: 11px !important; }
+.ui-compact .ui-quest .quest-hint { font-size: 10.5px !important; }
+.ui-compact .ui-quest .quest-orn { display: none !important; }
+.ui-compact .ui-quest .quest-done-check,
+.ui-compact .ui-quest .quest-done-title,
+.ui-compact .ui-quest .quest-done-progress { font-size: 10.5px !important; }
+
+/* ── 底部拍照栏（PhotoBar.tsx）──────────────────────────── */
+.ui-compact .ui-photobar {
+    right: max(6px, env(safe-area-inset-right)) !important;
+    bottom: max(6px, env(safe-area-inset-bottom)) !important;
+    gap: 6px !important;
+}
+.ui-compact .ui-photobar button {
+    width: 34px !important;
+    height: 34px !important;
+    min-width: 34px !important;
+    padding: 5px !important;
+}
+.ui-compact .ui-photobar svg {
+    font-size: 20px !important;
+}
+.ui-compact .ui-photobar .photo-count {
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    font-size: 9.5px;
+    line-height: 13px;
+    top: -3px;
+    right: -3px;
+}
+
+/* ── 背景音乐按钮（AudioButton.tsx）：挪到拍照栏上方 ─────── */
+.ui-compact .ui-audio {
+    right: calc(max(6px, env(safe-area-inset-right)) + 4px) !important;
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 42px) !important;
+    width: 30px !important;
+    height: 30px !important;
+    font-size: 16px !important;
+}
+.ui-compact .ui-audio svg { width: 15px !important; height: 15px !important; }
+
+/* ── 虚拟摇杆（TouchJoystick.tsx 容器）：只挪位置，不缩放
+ *    （摇杆半径 MAX_RADIUS=50 是按 100px 容器写死的）────────── */
+.ui-compact .ui-joystick {
+    left: max(10px, env(safe-area-inset-left)) !important;
+    bottom: max(10px, env(safe-area-inset-bottom)) !important;
+    opacity: 0.42 !important;
+}
+
+/* ── 跳跃钮：在 BGM 钮（bottom≈48..78）与 PhotoBar 之上、右侧安全区内 ──
+ * 2026-12-22 实测 844×390：原 bottom+56 与 BGM 钮重叠 22px，标签折三行溢出圆。 */
+.ui-compact .ui-jump {
+    right: max(10px, env(safe-area-inset-right)) !important;
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 86px) !important;
+    width: 64px !important;
+    height: 64px !important;
+    padding: 4px 2px 5px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 1px !important;
+    font-size: 13px !important;
+    line-height: 1.3 !important;
+}
+.ui-compact .ui-jump small {
+    font-size: 9px !important;
+    line-height: 1.2 !important;
+    white-space: nowrap !important;
+}
+
+/* ── 互动提示（InteractHint.tsx）：紧凑 + 触屏可点 ───────── */
+.ui-compact .moon-actions {
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 82px);
+}
+.ui-compact .rail-panel {
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 43px);
+    max-width: calc(100vw - 265px);
+}
+.ui-compact .rail-panel small, .ui-compact .rail-panel kbd { display:none; }
+.ui-compact .rail-controls { gap: 3px; }
+.ui-compact .rail-controls button { padding: 6px; }
+.ui-compact .ui-hint {
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 6px) !important;
+    padding: 6px 12px 7px !important;
+    border-radius: 10px !important;
+    gap: 4px !important;
+}
+.ui-compact .ui-hint .ui-hint-label {
+    font-size: 13px !important;
+}
+.ui-compact .ui-hint .ui-hint-key {
+    min-width: 46px !important;
+    height: 26px !important;
+    padding: 0 8px !important;
+    font-size: 12px !important;
+    border-radius: 13px !important;
+    cursor: pointer;
+}
+.ui-compact .ui-hint .ui-hint-sub {
+    font-size: 12px !important;
+}
+.ui-compact .ui-hint .ui-hint-crest { width: 12px; height: 12px; }
+.ui-compact .ui-hint .ui-hint-title { gap: 4px !important; }
+.ui-compact .ui-hint::before { left: 20%; right: 20%; }
+
+/* ── 对话框（DialogBox.tsx）：矮屏收紧内边距与台词字号，仍保持纯文字 ── */
+.ui-compact .ui-dialog {
+    width: min(92%, 680px);
+    /* 对话是瞬时模态层：手机横向空间有限（844/667 宽），压在 PhotoBar/Audio 之上，
+       避免按钮图标盖住台词；仍低于相册全屏层（70）。 */
+    z-index: 60;
+}
+.ui-compact .dialog-card {
+    padding: 12px 14px 12px !important;
+    border-radius: 10px !important;
+}
+.ui-compact .dialog-orn { width: 18px !important; height: 18px !important; }
+.ui-compact .dialog-speaker {
+    top: -12px !important;
+    left: 12px !important;
+    padding: 1px 9px !important;
+    font-size: 12px !important;
+    border-radius: 8px !important;
+}
+.ui-compact .dialog-speaker-mark { width: 10px !important; height: 10px !important; }
+.ui-compact .dialog-line {
+    min-height: 46px !important;
+    font-size: 14px !important;
+    line-height: 1.65 !important;
+}
+.ui-compact .dialog-next { margin-top: 2px !important; }
+.ui-compact .dialog-arrow { font-size: 11px !important; }
+.ui-compact .dialog-next-label { font-size: 11px !important; }
+.ui-compact .dialog-page { top: 8px !important; right: 14px !important; font-size: 10px !important; }
+
+/* ── 横屏提示浮层（RotateHint.tsx）──────────────────────── */
+.rotate-hint {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(ellipse at 50% 30%, #1c2438 0, #0a0d18 70%);
+    color: #f0dfc8;
+    text-align: center;
+    font: 15px/1.6 system-ui, sans-serif;
+    padding: 24px;
+    box-sizing: border-box;
+}
+.rotate-hint-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+.rotate-hint-icon {
+    font-size: 64px;
+    line-height: 1;
+    color: #e8d8a8;
+    animation: rotate-hint-turn 1.8s ease-in-out infinite;
+}
+.rotate-hint-card p {
+    margin: 0;
+    letter-spacing: 0.08em;
+}
+.rotate-hint-card button {
+    font: inherit;
+    font-size: 14px;
+    border: 1px solid #d6bb8699;
+    background: #edd7b2;
+    color: #292335;
+    border-radius: 10px;
+    padding: 10px 22px;
+    cursor: pointer;
+}
+@keyframes rotate-hint-turn {
+    0%, 30% { transform: rotate(0deg); }
+    70%, 100% { transform: rotate(-90deg); }
+}
+.ui-compact .atlas-title, .ui-compact .atlas-coords { display:none; }
+.ui-compact .atlas-sheet.atlas-world { width:min(92vw, calc((100dvh - 52px) * 1.41176)) !important; }
+.ui-compact .atlas-sheet.atlas-venue { width:calc(100dvh - 52px) !important; }
+.ui-compact .atlas-key { font-size:11px !important; }
+.ui-compact .atlas-key button { font-size:11px; }
+.ui-compact .world-atlas [data-moon-boat] { flex-direction:row-reverse !important; transform:translate(calc(-100% + 14px),-14px) !important; }
+.ui-compact .rail-dock:has([data-rail="call"], [data-rail="board"]) { bottom:calc(max(8px, env(safe-area-inset-bottom)) + 82px); }
+
+.atlas-venue-label { display:block; transform:translateY(19px); }
+@media(max-height:480px) {
+    .atlas-venue-label { transform:translateY(-17px); }
+}
+.ui-compact .ui-hint { max-width:calc(100vw - 356px); box-sizing:border-box; }
+.ui-compact .ui-hint .ui-hint-sub { white-space:normal !important; }

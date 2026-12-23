@@ -1,5 +1,5 @@
 import { skiff } from '../../core/world/moonSites';
-import { skiffDeck, skiffSection, structure } from './buildingCollision';
+import { pushRailStructures, skiffDeck, skiffSection, structure, type RailStructureCollider } from './buildingCollision';
 
 // 外挡只有几十个断面，不拿花朵或座面做整船凸包。+X 是平座端，-X 是高花拱。
 export function boatCollider() {
@@ -10,6 +10,26 @@ export function boatCollider() {
         }));
     });
     return structure('hull',skiff,rings);
+}
+
+let moonBoatHull:RailStructureCollider|undefined;
+
+// 三月女神月台（visit）：月亮船停在 landing（yaw≡0，见 moonVoyage.yaw）。
+// 人物点在月台坐标系里走，这里把它搬到船本体碰撞坐标系（skiff 处的同一条 hull），
+// 推出船体后再搬回来 —— 与地面世界 boatCollider 共用同一套船体断面，不另写近似。
+export function pushMoonBoat(p:{x:number;y:number;z:number}, center:{x:number;y:number;z:number}, yaw=0){
+    if(!moonBoatHull)moonBoatHull=boatCollider();
+    const c=Math.cos(yaw), s=Math.sin(yaw);
+    const dx=p.x-center.x, dz=p.z-center.z;
+    // 世界 → 船局部（three.js Y 轴旋转的逆）：R^T。
+    const lx=dx*c-dz*s, lz=dx*s+dz*c;
+    const q={x:skiff.x+lx,y:skiff.y+(p.y-center.y),z:skiff.z+lz};
+    if(!pushRailStructures(q,{x:0,z:0},[moonBoatHull],q.x,q.z))return false;
+    const rx=q.x-skiff.x, rz=q.z-skiff.z;
+    p.x=center.x+rx*c+rz*s;
+    p.z=center.z-rx*s+rz*c;
+    p.y=center.y+(q.y-skiff.y);
+    return true;
 }
 
 // The GLB has already been unwrapped into vertex paint. A separate UV channel is

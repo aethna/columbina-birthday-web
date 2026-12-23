@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
 import { applyThreeMmdMaterialTextures, createThreeMmdMaterials } from '@yohawing/three-mmd-loader';
+import * as alpha from '../src/components/npc/NpcAlpha.ts';
 
 const module = () => import('../src/components/npc/NpcTextureAssets.ts');
 const manifest = () => JSON.parse(readFileSync(new URL('../src/components/npc/npcTextures.json', import.meta.url)));
@@ -92,9 +93,10 @@ test('实走 MMD 邻接路径、相同材质缓存与 sRGB/翻转配置，不重
     assert.equal(materials[0].map.flipY, false);
 });
 
-test('15 人不透明贴图具备原件与完整 2K KTX2；加算、透明蒙版、渐变不截取', () => {
+test('14 人不透明贴图具备原件与完整 2K KTX2；加算、透明蒙版、渐变不截取', () => {
     const entries = Object.entries(manifest());
-    assert.equal(new Set(entries.map(([url]) => url.split('/')[2])).size, 15);
+    assert.equal(new Set(entries.map(([url]) => url.split('/')[2])).size, 14);
+    assert.equal(entries.some(([src]) => /neuvillette|那维莱特/.test(src)), false);
     for (const [src, dst] of entries) {
         assert.doesNotMatch(src, /(?:spa?_?h?|肌|表情|脸红|toon)\./i);
         assert.ok(readFileSync(new URL('../public'+src, import.meta.url)).length);
@@ -107,4 +109,48 @@ test('15 人不透明贴图具备原件与完整 2K KTX2；加算、透明蒙版
             assert.equal(Number(bytes.readBigUInt64LE(p+16)), Math.ceil((2048>>i)/4)**2 * 16);
         }
     }
+});
+
+test('离线 alpha 元数据覆盖清单全部原图与 14 位角色；KTX2 经清单反查、URL/编码/查询串均可归一', () => {
+    const alphaJson = JSON.parse(readFileSync(new URL('../src/components/npc/npcAlpha.json', import.meta.url), 'utf8'));
+    const entries = Object.entries(manifest());
+    for (const [src] of entries) {
+        assert.equal(typeof alphaJson.alpha[src], 'number', `${src} 缺离线 alpha`);
+        assert.ok(Number.isFinite(alphaJson.alpha[src]) && alphaJson.alpha[src] >= 0 && alphaJson.alpha[src] <= 255);
+    }
+    const ids = ['furina', 'lauma', 'lyney', 'lynette', 'naifuer', 'lumine', 'sandrone', 'ineffa',
+        'arlecchino', 'aino', 'flins', 'freminet', 'aether', 'paimon'];
+    assert.deepEqual(Object.keys(alphaJson.palettes).sort(), [...ids].sort());
+    assert.equal(Object.keys(alphaJson.palettes).includes('neuvillette'), false);
+    for (const id of ids) {
+        const p = alphaJson.palettes[id];
+        assert.ok(Array.isArray(p.hair) && p.hair.length === 3);
+        assert.ok(Array.isArray(p.outfit) && p.outfit.length === 3);
+        for (const c of [...p.hair, ...p.outfit, ...(p.skin ?? [])]) {
+            assert.ok(Number.isFinite(c) && c >= 0 && c <= 1);
+        }
+    }
+    const ktxToSrc = alpha.createNpcKtxReverse(manifest());
+    const lookup = alpha.createNpcAlphaLookup(alphaJson.alpha, ktxToSrc);
+    const ktx = manifest()[path];
+    const expect = alphaJson.alpha[path];
+    // 原图 URL：带域名、百分号编码、查询串
+    assert.equal(lookup({ image: { currentSrc: url } }), expect);
+    assert.equal(lookup({ image: { src: `${url}?v=2#frag` } }), expect);
+    assert.equal(lookup({ source: { data: { src: encodeURI(path) } } }), expect);
+    // KTX2：反查回原图
+    assert.equal(lookup({ name: ktx }), expect);
+    assert.equal(lookup({ userData: { mmdTexturePath: `https://cdn.test${ktx}?x=1` } }), expect);
+    // Windows 反斜杠写法与 /models 前缀
+    assert.equal(lookup({ name: 'C:\\assets\\models\\lyney\\tex\\颜.png' }), expect);
+    assert.equal(lookup({ name: 'models/lyney/tex/颜.png' }), expect);
+    // 显式标记优先（压缩块直接写 255，不依赖路径）
+    assert.equal(lookup({ name: '/npc-textures/unknown.ktx2', userData: { npcMeanAlpha: 255 } }), 255);
+    // 查不到返回 undefined，交给 canvas 回退（不猜数值）
+    assert.equal(lookup({ name: '/npc-textures/none.ktx2' }), undefined);
+    assert.equal(lookup({ image: { src: 'https://stage.test/unknown.png' } }), undefined);
+    assert.equal(lookup(null), undefined);
+    // 路径归一器把反斜杠、域名、编码都折回清单 key
+    assert.equal(alpha.npcTexturePath('https://stage.test' + encodeURI(path) + '?v=1'), path);
+    assert.equal(alpha.npcTexturePath(ktx), ktx);
 });

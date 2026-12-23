@@ -15,7 +15,7 @@
  *    那是地图套地图，撤掉。现在 NPC 点直接画在**这张地图上**。
  *
  * ② 所有委托人使用实际站位，按 **V** 切换两档视野：
- *      · `world`（缺省）= 全世界 768 × 544 m，每 texel 2 m，北界 -384 m；
+ *      · `world`（缺省）= 全世界 768 × 544 m，每 texel 1 m，北界 -384 m；
  *      · `venue`         = 会场 ±80 m，每 texel 0.25 m，只标出范围内的 NPC。
  *    两档都是**一张地图**，只是相机远近不同 —— 不是两张图拼在一起。
  *
@@ -36,7 +36,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { bakeMapRegion, bakeWorldMapAsync, mapPercent, MAP_WIDTH, MAP_HEIGHT, MAP_M_PER_PX, VENUE_MAP_RES } from '../core/worldMapBake';
+import { bakeMapRegion, bakeWorldMapAsync, mapPercent, MAP_WIDTH, MAP_HEIGHT, VENUE_MAP_RES } from '../core/worldMapBake';
 import { tdiff, tdiffZ, wrapZ, WORLD_DEPTH, WORLD_SIZE } from '../core/worldWrap';
 import { southWeight } from '../core/world/south';
 import { minimapState } from './minimapState';
@@ -45,6 +45,7 @@ import { QNUM, QSTR } from '../core/utils/query';
 import { RAIL_ON, railSamples, stops } from '../core/world/railway';
 import { COASTS, coastAt } from '../core/world/coasts';
 import { POND_CX, POND_CZ } from '../core/world/waterState';
+import { courts, skiff } from '../core/world/moonSites';
 
 /** 会场草坪半径 62 m，80 给边缘留余量。 */
 const VENUE_HALF_M = 80;
@@ -59,8 +60,6 @@ interface ViewSpec {
     boxWidth: number;
     /** 标题行。 */
     title: string;
-    /** 每 texel 多少米（给用户看的「每格」）。 */
-    cell: string;
 }
 
 const VIEWS: Record<ViewId, ViewSpec> = {
@@ -68,14 +67,22 @@ const VIEWS: Record<ViewId, ViewSpec> = {
         half: VENUE_HALF_M,
         width: VENUE_MAP_RES, height: VENUE_MAP_RES, boxWidth: VENUE_MAP_RES,
         title: `会场 · 半径 ${VENUE_HALF_M} m`,
-        cell: `${((VENUE_HALF_M * 2) / VENUE_MAP_RES).toFixed(2)} m`,
     },
     world: {
         width: MAP_WIDTH, height: MAP_HEIGHT, boxWidth: MAP_WIDTH * 2,
-        title: `世界种子平面 ${WORLD_SIZE} × ${WORLD_DEPTH} m`,
-        cell: `${MAP_M_PER_PX} m`,
+        title: `全域 ${WORLD_SIZE} × ${WORLD_DEPTH} m`,
     },
 };
+
+const scenery = [
+    ...COASTS.map(c => ({x:c.cx,z:c.cz,name:c.name})),
+    {x: -310, z: 18, name:'红色草地'},
+    {x: 170, z: 106, name:'绿色草地'},
+    ...(RAIL_ON ? [
+        ...courts.map((p,i) => ({x:p.x,z:p.z,name:i ? '天衡·环坛' : '月晷·圆坛'})),
+        {x:-170,z:-240,name:'蓝粉砂海'}, {x:175,z:-240,name:'冷灰岩山地'},
+    ] : []),
+];
 
 export function WorldMap() {
     // ?map=1 一进页面就把地图摊开（无头截图脚本要用；平时按 M 开）
@@ -83,6 +90,7 @@ export function WorldMap() {
     /* ★ 2026-11-02 第五十七轮：NPC 已撒到 r 70~250 m，缺省必须看**整图**才找得到人；
      *   会场视野改成按 V 才切过去的近景。`?mapview=venue` 可强制一进来就用会场视野。 */
     const [view, setView] = useState<ViewId>(() => (QSTR('mapview') === 'venue' ? 'venue' : 'world'));
+    const [namesVisible, setNamesVisible] = useState(true);
     const [progress, setProgress] = useState(0);
     const [baked, setBaked] = useState(false);
 
@@ -104,16 +112,18 @@ export function WorldMap() {
     /** NPC 位置（`GameLayer` 写、本组件读）。没有 NPC 的阶段是空数组。 */
     const marks = useSyncExternalStore(subscribeNpcMarks, getNpcMarks);
     const markLayout = npcMarkLayout();
+    const canShowNames = markLayout === 'stand' && marks.length > 0;
+    const showNames = canShowNames && namesVisible;
 
     /* ── 名字避让（第五十六轮）──
      * 会场视野里相邻 NPC 常只隔 3~8 px（空/派蒙 是同一站位偏出 0.6 m 的一对），
-     * 光按序号奇偶上下错开仍会叠字（用户 m01811 截图上 派蒙/琳妮特、那维莱特/香菱 都压在一起）。
+     * 光按序号奇偶上下错开仍会叠字（用户 m01811 截图上 派蒙/琳妮特 等相邻名字都压在一起）。
      * 这里做一次**贪心排布**：每个名字按「右侧、左侧、再上下推」的顺序试位置，
      * 取第一个与已占矩形（含所有圆点）都不相交的；全撞就退回第一个能放进框里的。
      * 名字字号固定，用实际显示像素避让，整图不可假定宽高相同。 */
     const labelPlan = useMemo(() => {
         const plan = new Map<string, { side: 'left' | 'right'; dy: number }>();
-        if (marks.length === 0) return plan;
+        if (!showNames) return plan;
         type R = { x0: number; y0: number; x1: number; y1: number };
         const taken: R[] = [];
         const NAME_H = 12;
@@ -123,19 +133,25 @@ export function WorldMap() {
         const displayHeight = displayWidth * spec.height / spec.width;
         const cxOf = (x: number) => mapPercent(x, 'x', spec.half) / 100 * displayWidth;
         const cyOf = (z: number) => mapPercent(z, 'z', spec.half) / 100 * displayHeight;
-        const reserveLabel = (x: number, z: number, name: string) => {
-            const cx = cxOf(x), cy = cyOf(z), w = name.length * 7;
+        const reserveLabel = (x: number, z: number, name: string, dy = 0) => {
+            const cx = cxOf(x), cy = cyOf(z)+dy, w = name.length * (displayWidth < 600 ? 5.8 : 8);
             taken.push({x0:cx-w, x1:cx+w, y0:cy-8, y1:cy+8});
         };
-        reserveLabel(0, 0, '会场');
+        if (spec.half === undefined) for (const p of scenery) reserveLabel(p.x,p.z,p.name);
+        reserveLabel(0, 0, '会场', displayWidth < 600 ? -17 : 18);
         reserveLabel(POND_CX, POND_CZ, '月球');
-        if (RAIL_ON) for (const s of stops) reserveLabel(s.bell.x, s.bell.z, `◆ ${s.name}`);
+        const boatX = cxOf(skiff.x), boatY = cyOf(skiff.z);
+        taken.push({x0:boatX-52,x1:boatX+18,y0:boatY-15,y1:boatY+29});
+        if (RAIL_ON) for (const s of stops) {
+            reserveLabel(s.bell.x, s.bell.z, `${s.name}站`, -15);
+            reserveLabel(s.bell.x, s.bell.z, '◆');
+        }
         // 圆点先占位：8 px 见方，中心对齐点
         for (const m of marks) {
             const cx = cxOf(m.x), cy = cyOf(m.z);
             taken.push({ x0: cx - 4, y0: cy - 4, x1: cx + 4, y1: cy + 4 });
         }
-        const DYS = [-7, 5, -19, 17];
+        const DYS = [-7, 6, -20, 19, -33, 32, -46, 45];
         for (const m of marks) {
             const cx = cxOf(m.x), cy = cyOf(m.z);
             const w = nameW(m.name);
@@ -155,7 +171,7 @@ export function WorldMap() {
             if (pick) { taken.push(pick.box); plan.set(m.id, { side: pick.side, dy: pick.dy }); }
         }
         return plan;
-    }, [marks, spec, displayWidth]);
+    }, [marks, spec, displayWidth, showNames]);
 
     /* ── 探针（无头验收用，与 `__game` / `__npc` 同一套约定）─────────────
      * `ink()` 是「关了再开还显示不显示」的机器判据：读可见 canvas 里非空像素占比，
@@ -202,8 +218,13 @@ export function WorldMap() {
             else if (k === 'v' && open) { setView((v) => (v === 'venue' ? 'world' : 'venue')); }
             else if (k === 'escape' && open) { setOpen(false); }
         };
+        const show = () => setOpen(true);
+        window.addEventListener('open-world-map', show);
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        return () => {
+            window.removeEventListener('open-world-map', show);
+            window.removeEventListener('keydown', onKey);
+        };
     }, [open]);
 
     /* ── 每次打开 / 换视野：有常驻副本就贴，没有就烘 ── */
@@ -231,17 +252,21 @@ export function WorldMap() {
         setBaked(false);
         if (view === 'world') {
             const buf = document.createElement('canvas');
-            const cancel = bakeWorldMapAsync(
-                buf,
-                (p) => setProgress(p),
-                () => {
+            const render = (art?: HTMLImageElement) => bakeWorldMapAsync(
+                buf, setProgress, () => {
                     bakes.current.world = buf;
                     blit(buf);
                     setBaked(true);
                     setProgress(1);
-                },
+                }, 2, art,
             );
-            return cancel;
+            // 无铁路的调试世界没有双坛，使用纯地形图。关闭或切图时取消迟到的绘制。
+            if (!RAIL_ON) return render();
+            const art = new Image();
+            art.onload = () => render(art);
+            art.onerror = () => render();
+            art.src = '/atlas-autumn.png';
+            return () => { art.onload = art.onerror = null; };
         }
         /* 会场视野：同步烘一块 640²（0.25 m/texel），约 0.5 s，一次性。 */
         const buf = document.createElement('canvas');
@@ -280,7 +305,8 @@ export function WorldMap() {
                 const wx = Math.floor(tdiff(st.x, 0));
                 const wz = Math.floor(wrapZ(st.z));
                 const out = h !== undefined && (Math.abs(tdiff(st.x,0)) > h || Math.abs(tdiffZ(st.z,0)) > h);
-                const area = coastAt(st.x,st.z)?.name ?? (southWeight(st.x,st.z) > .5 ? '草原' : st.region === 'moon' ? '月球' : '会场');
+                const area = coastAt(st.x,st.z)?.name ?? (southWeight(st.x,st.z) > .5 ? '绿色草地'
+                    : st.region === 'moon' ? '月球' : Math.hypot(wx,wz)<62 ? '会场' : '野外');
                 cd.textContent = `X ${Math.floor(st.x)}  Z ${Math.floor(st.z)}　`
                     + `（图上 ${wx}, ${wz}）　`
                     + `${st.hour.toFixed(1)} 时　${area}`
@@ -300,18 +326,19 @@ export function WorldMap() {
     const insideView = (v: number) => v >= 0 && v <= 100;
 
     return (
-        <div style={{
-            position: 'fixed', inset: 0, zIndex: 30,
-            background: 'rgba(6, 10, 14, 0.86)',
+        <div className="world-atlas" style={{
+            position: 'fixed', inset: 0, zIndex: 110,
+            background: 'radial-gradient(ellipse, #244653, #101e2a 85%)',
             backdropFilter: 'blur(3px)',
             display: 'flex', flexDirection: 'column',
             alignItems: 'center', justifyContent: 'center',
-            pointerEvents: 'none',
-            color: '#dfe7e4',
+            pointerEvents: 'auto',
+            color: '#f4ebd7',
             fontFamily: 'system-ui, "Microsoft YaHei", sans-serif',
         }}>
-            <div style={{ fontSize: 15, letterSpacing: 2, opacity: 0.75, marginBottom: 10 }}>
-                大地图 · {spec.title}（每格 {spec.cell}）
+            <button aria-label="关闭地图" onClick={() => setOpen(false)} style={{position:'absolute',right:'4%',top:12,border:0,borderRadius:'50%',background:'#f2ead8',color:'#27384a',fontSize:23,width:36,height:36,cursor:'pointer',zIndex:2}}>×</button>
+            <div className="atlas-title" style={{ fontSize: 15, letterSpacing: 2, opacity: 0.75, marginBottom: 10 }}>
+                {spec.title}
                 {marks.length > 0 && (
                     <span style={{ marginLeft: 12, color: '#ffd9a8' }}>
                         NPC {marks.length} 人{markLayout === 'seat' ? '（宴会）' : '（委托）'}
@@ -319,14 +346,14 @@ export function WorldMap() {
                 )}
                 {marks.length === 0 && <span style={{ marginLeft: 12, opacity: 0.65 }}>NPC 未入场</span>}
                 {!baked && <span style={{ marginLeft: 14, color: '#9bcaba' }}>
-                    正在烘焙 {Math.round(progress * 100)}%
+                    绘制中 {Math.round(progress * 100)}%
                 </span>}
             </div>
 
             {/* 地图本体：canvas 按像素放大，用一个 aspect 盒把点/指针盖在上面 */}
-            <div style={{
+            <div className={`atlas-sheet atlas-${view}`} style={{
                 position: 'relative',
-                width: `min(${spec.boxWidth}px, ${76 * spec.width / spec.height}vh, 92vw)`,
+                width: `min(${spec.boxWidth*1.35}px, calc((100dvh - 120px) * ${spec.width / spec.height}), 94vw)`,
                 aspectRatio: `${spec.width} / ${spec.height}`,
                 flexShrink: 0,
                 border: '1px solid rgba(155, 202, 186, 0.35)',
@@ -338,25 +365,49 @@ export function WorldMap() {
                     ref={canvasRef}
                     width={spec.width}
                     height={spec.height}
-                    style={{ width: '100%', height: '100%', display: 'block', imageRendering: 'pixelated' }}
+                    style={{ width: '100%', height: '100%', display: 'block', imageRendering: 'auto' }}
                 />
 
                 {RAIL_ON && <>
                     <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%'}}>
-                        <polyline points={railSamples.map((p: { x: number; z: number }) => `${px(p.x)},${py(p.z)}`).join(' ')} stroke="#f8dd9b" vectorEffect="non-scaling-stroke" strokeWidth="2.7" fill="none"/>
+                        <polyline points={railSamples.map((p: { x: number; z: number }) => `${px(p.x)},${py(p.z)}`).join(' ')} stroke="#ffebaa" style={{filter:"drop-shadow(0 1px 1px #211a18)"}} vectorEffect="non-scaling-stroke" strokeWidth="3" fill="none"/>
                     </svg>
                     {stops.map(s=>{
                         const x=px(s.bell.x),y=py(s.bell.z);
                         return insideView(x)&&insideView(y)?<Label key={s.name} left={x} top={y} text={`◆ ${s.name}`} tone="#ffe6a4"/>:null;
                     })}
                 </>}
-                {/* 区域标注（视野外的自动不画） */}
-                {view === 'world' && COASTS.map(c=><Label key={c.name} left={px(c.cx)} top={py(c.cz)} text={c.name} tone="#ecfbff"/>)}
+                {view === 'world' && scenery.map(p => <Label key={p.name} left={px(p.x)} top={py(p.z)} text={p.name} tone="#fff8e2"/>)}
                 {insideView(px(0)) && insideView(py(0)) && (
                     <Label left={px(0)} top={py(0)} text="会场" tone="#ffd9a8" />
                 )}
                 {insideView(px(POND_CX)) && insideView(py(POND_CZ)) && (
                     <Label left={px(POND_CX)} top={py(POND_CZ)} text="月球" tone="#cfd6e6" />
+                )}
+                {/* ── 月亮船（任务4）：停泊点 `skiff`，金色月牙舟徽 + 名字 ── */}
+                {insideView(px(skiff.x)) && insideView(py(skiff.z)) && (
+                    <div
+                        data-moon-boat
+                        style={{
+                            position: 'absolute',
+                            left: `${px(skiff.x)}%`, top: `${py(skiff.z)}%`,
+                            transform: 'translate(-50%, -14px)',
+                            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1,
+                            pointerEvents: 'none', userSelect: 'none',
+                        }}
+                    >
+                        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"
+                            style={{ filter: 'drop-shadow(0 0 6px rgba(255,233,189,0.85))' }}>
+                            <circle cx="14" cy="14" r="12" fill="rgba(18,26,44,0.84)" stroke="#ffe9bd" strokeWidth="1.2" />
+                            <path d="M19.4 6.1a6.4 6.4 0 1 0 2.9 10.5 5.2 5.2 0 1 1-2.9-10.5Z" fill="#ffe9bd" />
+                            <path d="M5.6 17.6c2.9 3.2 13.9 3.2 16.8 0-1.3 3.8-4.1 5.3-8.4 5.3s-7.1-1.5-8.4-5.3Z" fill="#9fd6ff" />
+                        </svg>
+                        <span style={{
+                            fontSize: 11.5, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap',
+                            color: '#ffe9bd',
+                            textShadow: '0 0 6px rgba(0,0,0,0.95), 0 1px 2px rgba(0,0,0,1)',
+                        }}>月亮船</span>
+                    </div>
                 )}
 
                 {/* ── NPC 位置（直接画在这张地图上，不是另开一格）── */}
@@ -391,7 +442,7 @@ export function WorldMap() {
                                 background: '#ffd9a8',
                                 boxShadow: '0 0 0 1px rgba(0,0,0,0.9), 0 0 6px rgba(255,217,168,0.85)',
                             }} />
-                            <div style={nameStyle}>{m.name}</div>
+                            {showNames && <div style={nameStyle}>{m.name}</div>}
                         </div>
                     );
                 })}
@@ -415,22 +466,16 @@ export function WorldMap() {
                 </div>
             </div>
 
-            <div ref={coordRef} style={{
+            <div className="atlas-coords" ref={coordRef} style={{
                 marginTop: 10, fontSize: 13, opacity: 0.8, fontVariantNumeric: 'tabular-nums',
             }} />
 
-            <div style={{ marginTop: 8, fontSize: 12, opacity: 0.55, lineHeight: 1.7, textAlign: 'center' }}>
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#93372c', verticalAlign: -2, marginRight: 4 }} />林地
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#6e363c', verticalAlign: -2, margin: '0 4px 0 14px' }} />密林
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#58a55c', verticalAlign: -2, margin: '0 4px 0 14px' }} />草原
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#8f3c1a', verticalAlign: -2, margin: '0 4px 0 14px' }} />会场
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#8a8a92', verticalAlign: -2, margin: '0 4px 0 14px' }} />月球
-                <span style={{ display: 'inline-block', width: 12, height: 12, background: '#c8a06a', verticalAlign: -2, margin: '0 4px 0 14px' }} />石板路
-                <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: '#ffd9a8', verticalAlign: -0.5, margin: '0 4px 0 14px' }} />NPC
-                <span style={{ display: 'inline-block', width: 0, height: 0, borderLeft: '4px solid transparent', borderRight: '4px solid transparent', borderBottom: '9px solid #6ee7ff', verticalAlign: -1, margin: '0 4px 0 14px' }} />你
-                <div style={{ marginTop: 4 }}>
-                    再按 <b>M</b> 或 <b>Esc</b> 关闭　·　按 <b>V</b> 切到「{VIEWS[other].title}」
-                </div>
+            <div className="atlas-key" style={{ marginTop: 6, fontSize: 12, color:'#ecdfc5', textAlign:'center' }}>
+                {RAIL_ON && <span>━ 霜月环线　◆ 车站　</span>}石板路 · 浅金色　{canShowNames && <button type="button" aria-pressed={namesVisible}
+                    style={{border:0,background:'transparent',color:'#ffd9a8',padding:'7px 3px',cursor:'pointer'}}
+                    onClick={() => setNamesVisible(v => !v)}>● NPC{namesVisible ? ' 隐藏名字' : ' 显示名字'}</button>}　<span style={{color:'#6ee7ff'}}>▲ 你</span>
+                <button style={{marginLeft:12,color:'#25364a',background:'#f6efd9',border:0,borderRadius:18,padding:'7px 14px',cursor:'pointer'}}
+                    onClick={() => setView(other)}>切换至{other === 'venue' ? '会场' : '全域'} · V</button>
             </div>
         </div>
     );
@@ -443,9 +488,12 @@ function Label({ left, top, text, tone }: { left: number; top: number; text: str
             position: 'absolute',
             left: `${left}%`, top: `${top}%`,
             transform: 'translate(-50%, -50%)',
-            fontSize: 13, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap',
+            fontSize: 'clamp(10px, 1.8vh, 16px)', fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap',
             color: tone, textShadow: '0 0 6px rgba(0,0,0,0.95), 0 1px 2px rgba(0,0,0,1)',
             pointerEvents: 'none', userSelect: 'none',
-        }}>{text}</div>
+        }}>{text.startsWith('◆ ') ? <>
+            <span style={{display:'block',width:8,height:8,background:'#39ccef',border:'2px solid #fff9e9',boxShadow:'0 0 0 2px #293947',transform:'rotate(45deg)'}} />
+            <span style={{position:'absolute',left:'50%',bottom:'100%',transform:'translateX(-50%)'}}>{text.slice(2)}站</span>
+        </> : text === '会场' ? <span className="atlas-venue-label">{text}</span> : text}</div>
     );
 }

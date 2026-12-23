@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { disposeMmdModel, ThreeMmdLoader, type ThreeMmdModel } from '@yohawing/three-mmd-loader';
 import { createMmdTslPipeline } from '@yohawing/three-mmd-loader/webgpu';
+import { applyCharacterRenderLayers, tagCharacterRenderLayers } from '../../core/characterRenderLayer';
+import { registerCharacterBrightnessLight } from '../../core/characterBrightness';
 
 export type MoonSisterSpot = Readonly<{ name: string; x: number; z: number }>;
 type Renderer = Parameters<typeof createMmdTslPipeline>[0];
@@ -194,6 +196,7 @@ export async function loadMoonSisters(
     light.target.position.set(0, 0, 0);
     light.updateMatrixWorld(true);
     light.target.updateMatrixWorld(true);
+    const releaseBrightness = registerCharacterBrightnessLight(light, 1, 'sisters');
 
     const pipeline: Pipeline = await createMmdTslPipeline(renderer, {
         light,
@@ -227,6 +230,9 @@ export async function loadMoonSisters(
                 if (child.userData?.mmdTslShadowCaster) model.mesh.remove(child);
             }
             tuneMaterials(model.root);
+            // 人物渲染层级：头发永远在背部衣物之上（用户 任务7）。
+            tagCharacterRenderLayers(model.mesh);
+            applyCharacterRenderLayers(model.mesh);
             if (motion) bakeStandingPose(model, motion.clip, motion.duration);
 
             const holder = new THREE.Group();
@@ -257,11 +263,15 @@ export async function loadMoonSisters(
     return {
         root,
         prepareRender(scene) {
-            if (!disposed) pipeline.prepareRender(scene);
+            if (!disposed) {
+                pipeline.prepareRender(scene);
+                for (const entry of attached) applyCharacterRenderLayers(entry.model.mesh);
+            }
         },
         dispose() {
             if (disposed) return;
             disposed = true;
+            releaseBrightness();
             for (const entry of attached) {
                 entry.standing?.removeFromParent();
                 entry.standing?.geometry.dispose();

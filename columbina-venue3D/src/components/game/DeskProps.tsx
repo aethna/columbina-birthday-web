@@ -1,7 +1,7 @@
 /**
  * DeskProps.tsx —— 生日会任务①「写邀请函」的两件道具：**书桌** + **信箱**。
  *
- * 流程：先走到书桌按 F 写 11 封邀请函，写完信箱才出现，再走过去按 F 投递。
+ * 流程：先走到书桌按 F 写 10 封邀请函，写完信箱才出现，再走过去按 F 投递。
  * ⇒ 两件道具的**出现时机不同**，所以除了整组总开关 `visible`，信箱还有一份自己的
  *   `mailboxVisible`（挂载点在 `GameLayer.tsx:226`，值来自 `showMailbox`）。
  *
@@ -19,14 +19,10 @@
  *   **新件** `venue/props/mailbox_nodkrai_genshin.glb`：**908 三角 / 512² 底色 + 512² 法线**，
  *   金框石柱 + 深色横向投信口 + 紫色燕尾旗 + 石砌底座，1.30 m 高；
  *   金/紫/石的颜色与宴会的冷月色调同族，近景能一眼认出「这是个信箱，槽口在正面」。
- *   来源：`公用区\素材\yq_probe\Mesh\Property_Ani_Prop_SYRMailBox_01_Vo.obj`
- *   + `Texture2D\..._Diffuse.png` / `..._Normal.png`（**原神「挪德卡莱」场景道具**，
+ *   来源副本现归档在 `公用区\素材\道具\原神解包源\信箱\`（OBJ + Diffuse/Normal；**原神「挪德卡莱」场景道具**，
  *   与项目里 furina/paimon 等角色 PMX 同一来源口径；不是 CC0，随项目内部使用）。
- *   转换脚本 `_logs/asset/obj2glb.py`（OBJ → 建 Principled 材质 → 高 1.0 归一化 → 底面居中 → GLB）。
- *   **备用件**（同一批已转换、都在 `公用区\素材\道具\glb\`，可 `?mburl=` 直接 A/B）：
- *   `mb_royalmail.glb`（英国皇家邮政立式邮筒，2568 tri / 3 贴图，最写实但正红在夜色里最跳）、
- *   `mb_polygoogle.glb`（564 tri，深蓝木箱式）、`mb_sirkitree.glb`（2395 tri，无贴图 ⇒ 会被
- *   `prepMaterials` 的暖白自发光洗白）、`mb_darwin.glb`（444 tri，无贴图，同样洗白）。
+ *   转换后的当前模型副本为 `公用区\素材\道具\glb\mb_nodkrai.glb`；旧的一次性转换脚本未保留。
+ *   本轮仅保留当前版本源副本 `公用区\素材\道具\glb\mb_nodkrai.glb`；旧备选模型已清理。
  *   同机位对比图：`_logs/asset/mb_contact6.jpg`（5 选 1）、`_logs/asset/cmp_mailbox_final.jpg`（前/后）。
  *
  *   ★★ 2026-10-17 再换素材（用户 m00718「写邀请函的书桌太小太简陋。换一个。」）：
@@ -79,8 +75,7 @@
  *   ?deskscale=<k>     书桌缩放倍率（缺省 1.0，乘在 0.75 上）
  *   ?mbscale=<k>       信箱缩放倍率（缺省 1.0，乘在 1.30 上）
  *   ?deskurl=<url>     换书桌素材（备选：desk_a / desk_console / desk_school / desk_wooden）
- *   ?mburl=<url>       换信箱素材（备选：/venue/game/mailbox_flag.glb 旧件、
- *                      /venue/props/cand_mb_* 见上，四个都在 `公用区\素材\道具\glb\`）
+ *   ?mburl=<url>       用用户给定 URL 替换信箱（旧候选源已清理）
  *   ?deskemis=<k>      自发光强度（缺省 0.06）
  *   ?desklift=<m>      离地抬升（缺省 0；地形是起伏网格，桌腿啃进坡里时用它救场）
  *   ?deskdebug=1       打印加载/落位明细
@@ -436,7 +431,7 @@ async function buildDeskTop(scale: number, sb: string[]): Promise<THREE.Group> {
     paper.name = 'desk-paper';
     top.add(paper);
 
-    /* ③ 压纸的信封（就是玩家要写 11 封的那种）。做出「已经写好一封了」的暗示。 */
+    /* ③ 压纸的信封（就是玩家要写 10 封的那种）。做出「已经写好一封了」的暗示。 */
     const envMat = tintMaterial(new THREE.MeshStandardMaterial({ color: 0xdcc9a4 }));
     const env = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.004, 0.105), envMat);
     env.position.set(0.02, y + 0.006, -0.17);
@@ -576,7 +571,7 @@ export function DeskProps(
         <group visible={visible}>
             {/* 书桌：一直在场，**不受** `mailboxVisible` 影响 */}
             <group ref={deskRef} />
-            {/* 信箱：写完 11 封邀请函才出现 ⇒ 由 `mailboxVisible` 单独控。
+            {/* 信箱：写完 10 封邀请函才出现 ⇒ 由 `mailboxVisible` 单独控。
                 ⚠️ 只是 `visible=false`，GLB 照常加载 —— 切回来时零等待，
                    也不会因为反复挂卸把 `CACHE` 里的模板搞脏。 */}
             <group ref={mbRef} visible={mailboxVisible} />

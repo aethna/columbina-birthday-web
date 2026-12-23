@@ -50,8 +50,8 @@ test('圆桌出现后步行不能穿桌，切蛋糕主位和座位圈仍可走�
         assert.ok(p.z<=z-2.7+1e-6 && p.y===0);
     }
     assert.ok(Math.abs(p.z-z+2.7)<1e-5);
-    for (let k=0;k<16;k++) {
-        const a=k*Math.PI/8;
+    for (let k=0;k<15;k++) {
+        const a=k*2*Math.PI/15;
         assert.equal(pushBanquet(new Vector3(x+2.82*Math.cos(a),0,z+2.82*Math.sin(a)),.3),false);
     }
     assert.equal(pushBanquet(new Vector3(x,.85,z),.3),false);
@@ -60,7 +60,7 @@ test('圆桌出现后步行不能穿桌，切蛋糕主位和座位圈仍可走�
 
 test('宴会根节点随相机平移后只在实物处挡桌椅，原点不留隐形碰撞', t => {
     const {group,release}=build();release();
-    const chair=new Group();chair.name='banquet_chair_15';
+    const chair=new Group();chair.name='banquet_chair_14';
     chair.position.set(0,0,-9.31);chair.userData.chairInner=new Group();group.add(chair);
     t.after(mountBanquet(group,2.4,.78));
     group.position.set(768,0,-544);
@@ -87,7 +87,7 @@ test('圆桌半径、位置、角色体型按实物变化；旧实例卸载不�
 
 test('主位空椅在桌沿外挡人，不推走切蛋糕站位，也不把椅间空隙变成墙', t => {
     const {group,release}=build();release();
-    const chair=new Group();chair.name='banquet_chair_15';
+    const chair=new Group();chair.name='banquet_chair_14';
     chair.position.set(0,0,-9.31);chair.userData.chairInner=new Group();
     chair.userData.chairInner.scale.setScalar(.96);group.add(chair);
     t.after(mountBanquet(group,2.4,.78));

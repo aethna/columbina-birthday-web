@@ -26,6 +26,16 @@ import {
 import { rotateAxis } from "../../../core/shaders/terrainHelpers";
 import { DEFAULT_GRASS_AREA_SIZE } from "./config";
 import { safeNormalize2D, } from "../../../../packages/three-core/src/utils/tsl/math";
+import {
+  GRASS_LEAF_UP_1,
+  GRASS_LEAF_UP_2,
+  GRASS_LEAF_ARCH_1,
+  GRASS_LEAF_ARCH_2,
+  GRASS_WIND_SOFT,
+  GRASS_SWAY_WAVE,
+  GRASS_SWAY_GAIN,
+  GRASS_SWAY_HIGH,
+} from "./grassShape";
 
 // PCG Hash: no sin, no mod — stable and non-repeating (integer in -> random 0..1 out)
 const PCG_MUL = 747796405;
@@ -58,8 +68,22 @@ export const hash2to2 = Fn(([x, y]: [any, any]) => {
 export const getBezierControlPoints = (
   discreteType: any,
   height: any,
-  bend: any
+  bend: any,
+  shaped = false,
 ) => {
+  const isType0 = discreteType.equal(float(0.0));
+  const isType1 = discreteType.equal(float(1.0));
+
+  if (shaped) {
+    // gshape：只压低静态拱弯、抬高下/中段控制点；p3 由调用方保持 (0, height, 0)，
+    // 所以草尖高度与草根位置一个都不动（不靠整体拔高草来藏角色/填缝）。
+    const pick = (values: readonly number[]) =>
+      select(isType0, float(values[0]), select(isType1, float(values[1]), float(values[2])));
+    const p1 = vec3(0.0, height.mul(pick(GRASS_LEAF_UP_1)), bend.mul(pick(GRASS_LEAF_ARCH_1)));
+    const p2 = vec3(0.0, height.mul(pick(GRASS_LEAF_UP_2)), bend.mul(pick(GRASS_LEAF_ARCH_2)));
+    return { p1, p2 };
+  }
+
   // Type 0
   const p1_type0 = vec3(0.0, height.mul(0.4), bend.mul(0.5));
   const p2_type0 = vec3(0.0, height.mul(0.75), bend.mul(0.7));
@@ -72,15 +96,18 @@ export const getBezierControlPoints = (
   const p1_type2 = vec3(0.0, height.mul(0.3), bend.mul(0.7));
   const p2_type2 = vec3(0.0, height.mul(0.65), bend.mul(1.0));
 
-  // Select based on discreteType (0.0, 1.0, or 2.0)
-  const isType0 = discreteType.equal(float(0.0));
-  const isType1 = discreteType.equal(float(1.0));
-
   const p1 = select(isType0, p1_type0, select(isType1, p1_type1, p1_type2));
   const p2 = select(isType0, p2_type0, select(isType1, p2_type1, p2_type2));
 
   return { p1, p2 };
 };
+
+/**
+ * 把原始风强（0..~4.5）压成柔和幅度：soften(w) = w / (1 + w * GRASS_WIND_SOFT)。
+ * 仍然随原地风场单调变化（保留成片顺风起伏），只是不再把草整片压平/同向。
+ */
+export const softenGrassWind = (wind: any) =>
+  wind.div(wind.mul(float(GRASS_WIND_SOFT)).add(float(1.0)));
 
 /**
  * Returns wind direction calculation function
@@ -244,6 +271,63 @@ export function applyVertexSway(
     const swayAmount = low.mul(swayLow).add(high.mul(swayHigh));
     
     // Apply sway in side direction, scaled by top mask
+    return side.mul(swayAmount).mul(topSwayMask);
+  };
+}
+
+/**
+ * gshape 专用顶点摆动（旧 applyVertexSway 原样保留给 ?gshape=0）：
+ * - 大尺度风仍是原有的世界坐标行进波 + 原地风强（保持成片顺风起伏）；
+ * - 摆动相位改用更短一些的空间波（~18.5 m）+ 已有簇/叶种子错峰，
+ *   相邻草簇同向起伏但错开一点相位，不再完全随机或全场一条线；
+ * - 每个草簇有慢速“呼吸”振幅，高频小颤幅更小，轮廓更柔。
+ */
+export function applyVertexSwayShaped(
+  getWindDirection: () => any,
+  uTime: any,
+  uWindSwayFreqMin: any,
+  uWindSwayFreqMax: any,
+  uWindSwayStrength: any
+) {
+  return (
+    side: any,
+    t: any,
+    height: any,
+    windStrength: any,
+    perBladeHash01: any,
+    worldXZ: any,
+    clumpSeed01: any,
+    leafSeed: any
+  ) => {
+    const topSwayMask = smoothstep(float(0.5), float(1.0), t);
+    const W = getWindDirection();
+    const windDir2 = vec2(W.x, W.z);
+
+    // 行进波：比旧 0.15 更短，近景就能看到一层层传播。
+    const wave = dot(worldXZ, windDir2).mul(float(GRASS_SWAY_WAVE));
+
+    // 频率：簇与叶混合，保留原有 [min,max] 区间。
+    const freqSeed = mix(clumpSeed01, perBladeHash01, float(0.4));
+    const baseFreq = mix(uWindSwayFreqMin, uWindSwayFreqMax, freqSeed);
+
+    // 相位：簇相位为主、叶相位小幅错峰、再叠行进波。
+    const phase = clumpSeed01.mul(6.28318).mul(0.55)
+      .add(leafSeed.mul(6.28318).mul(0.28))
+      .add(wave);
+
+    // 慢呼吸：0.72..1.0，每簇自己的节律。
+    const breath = float(0.72).add(
+      float(0.28).mul(sin(uTime.mul(0.42).add(clumpSeed01.mul(6.28318)).add(wave.mul(0.5))))
+    );
+
+    const low = sin(uTime.mul(baseFreq).add(phase).add(t.mul(2.2)));
+    const high = sin(
+      uTime.mul(baseFreq.mul(5.0)).add(phase.mul(1.7)).add(t.mul(5.0))
+    );
+
+    const amp = height.mul(windStrength).mul(uWindSwayStrength).mul(float(GRASS_SWAY_GAIN));
+    const swayAmount = low.mul(amp).mul(breath).add(high.mul(amp).mul(float(GRASS_SWAY_HIGH)));
+
     return side.mul(swayAmount).mul(topSwayMask);
   };
 }

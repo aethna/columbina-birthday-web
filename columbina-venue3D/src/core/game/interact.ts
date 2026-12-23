@@ -30,7 +30,7 @@
  *   · 互动**没有界面**（采集点、寄信这类点了就完事的）⇒ 这里自己占一小段时间
  *     （`INTERACT_HOLD_MS`），覆盖「瞬移到位 + 相机跟随 + Toast 弹出」那几帧。
  *
- * 为什么用**定时释放**而不是「占住不放」：采集点一共 13 个，每采一个都要走过去按 F。
+ * 为什么用**定时释放**而不是「占住不放」：采集点一共 12 类，每采一个都要走过去按 F。
  * 占住不放会让玩家按完 F 就再也走不动（直到手动解除），那是把「禁用移动」变成了
  * 「卡死」。定时窗口既能兑现「互动期间别乱转」，又不会让人失去控制权。
  */
@@ -43,7 +43,7 @@ export interface Interactable {
     id: string;
     /** 提示标题，例如「窗前的书桌」。 */
     label: string;
-    /** 提示副标题（每次调用都重新求值，好显示「x/11」这种动态计数）。 */
+    /** 提示副标题（每次调用都重新求值，好显示「x/10」这种动态计数）。 */
     hint: () => string;
     /** 世界 XZ。 */
     x: number;
@@ -113,7 +113,7 @@ export function updateNearest(px: number, pz: number, where:typeof zone='ground'
     }
     const id = best ? best.id : null;
     if (id === interactState.id) {
-        /* 目标没变：只刷新 hint（可能从「x/10」变成「x/11」）。 */
+        /* 目标没变：只刷新 hint（可能从「x/9」变成「x/10」）。 */
         if (best) interactState.hint = best.hint();
         interactState.ready = true;
         return;

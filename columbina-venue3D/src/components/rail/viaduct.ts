@@ -11,6 +11,7 @@ import { court, stele } from './monuments';
 import { boatCollider, paintedWood } from './crescentBoat';
 import { skiff } from '../../core/world/moonSites';
 import { structure, type RailStructureCollider as RailSolid } from './buildingCollision';
+import { addStationInlay } from './stationInlay';
 
 type Pier = {x: number; z: number; r: number};
 type Point = (x:number,y:number,z:number)=>Vector3;
@@ -158,7 +159,7 @@ function pillar(batch:PierBatch, piers:Pier[], solids:RailSolid[], point:Point, 
     solids.push(structure('pier',top,profile));
 }
 
-function station(batch:Facets, columns:PierBatch, piers:Pier[], solids:RailSolid[], d:number) {
+function station(batch:Facets, columns:PierBatch, piers:Pier[], solids:RailSolid[], d:number, theme:number) {
     const point=frame(d,true);
     // The engine is wider than the coach. Leave the inner edge at -3.60 and let the train
     // extend its boarding plate across that gap only while the coach door is aligned.
@@ -180,11 +181,23 @@ function station(batch:Facets, columns:PierBatch, piers:Pier[], solids:RailSolid
         const p=point(x,2.01,z);
         return p.setY(worldHeightCPU(p.x,p.z)+offset);
     };
+    // Hidden joint walls traded for the ground inlay. The east-facing walls are
+    // always duplicates; the south cut is ordered from the platform side inward,
+    // keeping the joints beside the call bell fully modelled longest.
+    const southCut=[43,36,40,33][Math.max(0,Math.min(3,theme))];
     for(let i=0;i<TILE.cols;i++) for(let j=0;j<TILE.rows;j++) {
         const x=TILE.x+TILE.width*i, z=TILE.z+TILE.length*j;
         const tile=(h:number)=>[[.012,.012],[.738,.012],[.738,.743],[.012,.743]].map(([dx,dz])=>ground(x+dx,z+dz,h));
-        const top=tile(TILE.height);
-        batch.sides(tile(-.18),top,slate); batch.cap(top,(i+j)%3?stone:edge);
+        const lo=tile(-.18), top=tile(TILE.height);
+        // Every tile keeps its four exposed edges. The east and south walls that
+        // face the 24 mm joints are hidden duplicates of the neighbouring wall.
+        for(let k=0;k<4;k++) {
+            if(k===1 && i<TILE.cols-1) continue;
+            if(k===0 && j>0 && (TILE.cols-1-i)*(TILE.rows-1)+(j-1)<southCut) continue;
+            const n=(k+1)%4;
+            batch.quad(lo[k],top[k],top[n],lo[n],slate);
+        }
+        batch.cap(top,(i+j)%3?stone:edge);
     }
     // Paired gold inlays guide the eye across the approach to the open side of the coach.
     for(const x of [-6.28,-3.92]) {
@@ -193,6 +206,7 @@ function station(batch:Facets, columns:PierBatch, piers:Pier[], solids:RailSolid
     for(const z of [-9.64,-3.56]) {
         batch.quad(point(-6.28,2.016,z-.025),point(-6.28,2.016,z+.025),point(-3.87,2.016,z+.025),point(-3.87,2.016,z-.025),gold);
     }
+    addStationInlay(batch,point,ground,theme);
 }
 
 // 地面候车区的黄铜按铃。钟裙、按钮、灯环共用一批顶点色，不增加动态光源。
@@ -245,8 +259,8 @@ export function buildViaduct(): Group {
     const batches=Array.from({length:6},():PierBatch=>({faces:new Facets(),shaft:[]}));
     for(let i=0;i<36;i++) pillar(batches[Math.floor(i/6)],piers,solids,frame((i+.5)*railLength/36),0,-1.08,0);
     const bellMat=new MeshBasicMaterial({vertexColors:true});
-    for(const stop of stops) {
-        const slab=new Facets(); station(slab,batches[Math.floor(stop.d*6/railLength)],piers,solids,stop.d);
+    for(const [i,stop] of stops.entries()) {
+        const slab=new Facets(); station(slab,batches[Math.floor(stop.d*6/railLength)],piers,solids,stop.d,i);
         platforms.add(slab.mesh(stop.name,stoneMat,1/3),callBell(stop,piers,solids,bellMat));
     }
     batches.forEach(({faces,shaft},i)=>{
@@ -338,18 +352,43 @@ export function mountMoonBoat(root:Group,solids:RailSolid[]) {
 export function createRailView(line: Group) {
     const extras = new Group();
     extras.name = '高架邻段';
-    const batches: { views: Mesh[]; minX:number; minZ:number; maxX:number; maxZ:number; clip:number }[] = [];
+    type RailViewBatch = {
+        views: Mesh[]; geometry: Mesh['geometry']; material: Mesh['material'];
+        minX:number; minZ:number; maxX:number; maxZ:number; clip:number;
+    };
+    const batches: RailViewBatch[] = [];
     line.traverse((mesh:Object3D)=>{
         if (!(mesh instanceof Mesh)) return;
         const g=mesh.geometry;
         if (!g.boundingBox) g.computeBoundingBox();
         const {min,max}=g.boundingBox!;
-        batches.push({views:[mesh],minX:min.x,minZ:min.z,maxX:max.x,maxZ:max.z,clip:mesh.userData.clip??VISTA_CLIP});
+        batches.push({views:[mesh],geometry:g,material:mesh.material,
+            minX:min.x,minZ:min.z,maxX:max.x,maxZ:max.z,clip:mesh.userData.clip??VISTA_CLIP});
     });
     line.add(extras);
+    // 图集与树皮异步落地时只替换母本 Mesh 的引用；邻段（包括暂时隐藏的副本）
+    // 必须在同一帧更新到同一几何/材质，且按新几何重算包围盒供视距剔除使用。
+    // 仅比较引用，不遍历场景、不新建几何或材质。
+    const sync=(batch:RailViewBatch)=>{
+        const source=batch.views[0];
+        if(source.geometry!==batch.geometry) {
+            const g=source.geometry;
+            g.computeBoundingBox();
+            const {min,max}=g.boundingBox!;
+            batch.geometry=g;
+            batch.minX=min.x;batch.minZ=min.z;batch.maxX=max.x;batch.maxZ=max.z;
+            for(const view of batch.views)view.geometry=g;
+        }
+        if(source.material!==batch.material) {
+            batch.material=source.material;
+            for(const view of batch.views)view.material=source.material;
+        }
+    };
     return (x:number,z:number)=>{
         // 先区间求交，再剔除视距圆外的角部，视锥仍由 Three 负责。
-        for(const {views,minX,minZ,maxX,maxZ,clip} of batches) {
+        for(const batch of batches) {
+            sync(batch);
+            const {views,minX,minZ,maxX,maxZ,clip}=batch;
             const x0=Math.ceil((x-clip-maxX)/WORLD_SIZE), x1=Math.floor((x+clip-minX)/WORLD_SIZE);
             const z0=Math.ceil((z-clip-maxZ)/WORLD_DEPTH), z1=Math.floor((z+clip-minZ)/WORLD_DEPTH);
             let count=0;

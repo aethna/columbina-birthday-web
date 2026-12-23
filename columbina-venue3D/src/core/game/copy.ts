@@ -5,12 +5,12 @@
  *   1) `哥伦比娅生日会_文案总表.txt`（648 行）
  *      → `NPCS` / `STAND_CHAT` / `FEAST_CHAT` / `QUESTS` / `POINT_COPY`
  *   2) `生日会邀请函.docx`
- *      → `LETTERS`（11 封邀请函）+ `FINAL_NOTE`（末节「给所有人的一句话」）
+ *      → `LETTERS`（10 封邀请函）+ `FINAL_NOTE`（末节「给所有人的一句话」）
  *
  * ── `LETTERS` 的顺序就是游戏里写信的顺序 ────────────────────────────
- *   玩家在书桌前按 `LETTERS[0] → LETTERS[10]` 依次写完 11 封，再一次性投进信箱。
+ *   玩家在书桌前按 `LETTERS[0] → LETTERS[9]` 依次写完 10 封，再一次性投进信箱。
  *   `questStore` 的 `lettersWritten` / `writingIndex` 直接就是本数组的下标，
- *   **改这里的顺序就等于改游戏里写信的顺序**（同时改「邀请函 x/11」的进度口径）。
+ *   **改这里的顺序就等于改游戏里写信的顺序**（同时改「邀请函 x/10」的进度口径）。
  *
  * ── 逐字照抄的边界（改文案前先读这段）────────────────────────────────
  *   · 原文里用来**包裹整句**的「」（例如 `「月亮上的路，比我想象中好找。」`）是
@@ -28,7 +28,7 @@
  * ── NPC id 映射 ────────────────────────────────────────────────────
  *   文案总表里 `庆功宴闲聊` 用的是拼音：`ainuo→aino`、`traveler→lumine`、
  *   `nefer→naifuer`、`philins→flins`、`lawuma→lauma`；其余同名。
- *   15 个 id 与 `components/npc/NpcCrowd.tsx` 的 `ROSTER` 完全一致。
+ *   14 个 id 与 `components/npc/NpcCrowd.tsx` 的 `ROSTER` 完全一致。
  *
  * ── 派蒙 ────────────────────────────────────────────────────────────
  *   按用户要求「空和派蒙站在一起，视为一个 NPC」，文案总表里**没有**派蒙的独立
@@ -59,8 +59,8 @@ export interface Quest {
 export interface PointCopy { label: string; hint: string; okText: string }
 
 /* ==================================================================
- * 二、15 个 NPC
- *    `lines` = 文案总表「14 位 NPC 场景对话」（站姿阶段的闲聊），
+ * 二、14 个 NPC
+ *    `lines` = 文案总表「13 位 NPC 场景对话」（站姿阶段的闲聊），
  *    末尾那条「功能入口」也一并收进来（它同样是一句可播的台词）。
  * ================================================================== */
 
@@ -101,17 +101,6 @@ export const NPCS: NpcChat[] = [
             '（她点了点头，看来确实不打算说话。）',
             '……茶。谢谢。',
             '（她把一杯茶推到你面前，说了今天最长的一句话：）『找我？……请长话短说。』',
-        ],
-    },
-    {
-        id: 'neuvillette', name: '那维莱特',
-        lines: [
-            '你特意让今晚不下雨。',
-            '依照惯例，这份人情应当以正式的书面形式收讫——但今晚不在惯例之内。',
-            '……多谢。月亮，我看得很清楚。',
-            '枫丹的雨，今夜也停一停吧。',
-            '今天是你的生日啊，祝你生日快乐。不知道今天下不下雨，我会想想办法的。',
-            '……时常在想，什么时候可以走入一场雨中。',
         ],
     },
     {
@@ -199,21 +188,23 @@ export const NPCS: NpcChat[] = [
  * 三、站姿阶段闲聊（`quest` 阶段，NPC 撒满地图）
  * ================================================================== */
 
+/** 按 id 取台词（不按下标，避免 NPC 名单增删后台词串到别人身上）。 */
+const linesOf = (id: string): string[] => NPCS.find((n) => n.id === id)?.lines ?? [];
+
 export const STAND_CHAT: Record<string, string[]> = {
-    furina: NPCS[0].lines,
-    lauma: NPCS[1].lines,
-    lyney: NPCS[2].lines,
-    lynette: NPCS[3].lines,
-    neuvillette: NPCS[4].lines,
-    naifuer: NPCS[5].lines,
-    lumine: NPCS[6].lines,
-    sandrone: NPCS[7].lines,
-    ineffa: NPCS[8].lines,
-    arlecchino: NPCS[9].lines,
-    aino: NPCS[10].lines,
-    flins: NPCS[11].lines,
-    freminet: NPCS[12].lines,
-    aether: NPCS[13].lines,
+    furina: linesOf('furina'),
+    lauma: linesOf('lauma'),
+    lyney: linesOf('lyney'),
+    lynette: linesOf('lynette'),
+    naifuer: linesOf('naifuer'),
+    lumine: linesOf('lumine'),
+    sandrone: linesOf('sandrone'),
+    ineffa: linesOf('ineffa'),
+    arlecchino: linesOf('arlecchino'),
+    aino: linesOf('aino'),
+    flins: linesOf('flins'),
+    freminet: linesOf('freminet'),
+    aether: linesOf('aether'),
 };
 
 /* ==================================================================
@@ -250,11 +241,6 @@ export const FEAST_CHAT: Record<string, string[]> = {
         '沙漠里没有这样的树，也没有这样长的桌子，所以我来了。',
         '生日快乐。愿你的名字被风带到很远的地方。也愿这份情报，值得你亲自来取。',
     ],
-    neuvillette: [
-        '以水为鉴，每一个到来的日子我都记得。今天这一页，值得单独记下。',
-        '生日快乐。今晚的月相，我会记进水文档案里——愿你所求，皆如所愿。',
-        '不知道今晚下不下雨。我会想想办法的。',
-    ],
     furina: [
         '本人当然要出席！——咳。其实礼物我挑了整整三天。',
         '生日快乐！说起来，今晚这一出我排练过——很多人聚在一起，为某个重要的人做庆贺。灯光准备，观众就位——不必彩排，因为本导演只演一次。',
@@ -276,13 +262,13 @@ export const FEAST_CHAT: Record<string, string[]> = {
         '生日快乐。希望…你会喜欢。……佩伊也是这么想的。',
     ],
     ineffa: [
-        '扫描完成：现场共 15 位来宾，蛋糕 1 个，事故 0 起。',
+        '扫描完成：现场共 14 位来宾，蛋糕 1 个，事故 0 起。',
         '生日快乐。今晚的温度，很合适——已记录为『值得重复的一天』。',
     ],
 };
 
 /* ==================================================================
- * 五、11 封邀请函（来自 `生日会邀请函.docx`）
+ * 五、10 封邀请函（来自 `生日会邀请函.docx`）
  *    `lines` = 该节去掉开头称呼行与结尾落款行之后的全部正文，逐字照抄。
  *    落款统一是 `——哥伦比娅•希珀塞莱尼娅`，不进 `lines`。
  *    顺序 = 游戏里写信的顺序。
@@ -317,16 +303,6 @@ export const LETTERS: Letter[] = [
             '菲米尼想来试试在月球上遨游吗？说不定是和潜水完全不一样的感受。',
             '你们的登场，会让月亮也跟着热闹。',
             '我很期待你们三个能来。',
-        ],
-    },
-    {
-        id: 'l_neuvillette', to: '那维莱特先生', npcs: ['neuvillette'],
-        lines: [
-            '我是哥伦比娅。',
-            '你是枫丹的最高审判官，大概很忙。但我还是想问一下：',
-            '你愿意来月亮上参加我的生日会吗？',
-            '听说枫丹经常下雨。那天夜晚枫丹下雨的时候，我抬头看过，月亮是看不清的。所以我想，你可能不常看见清晰明亮的月亮。如果你来的话，我会让那天晚上不下雨的。这件事我大概能做到，让你来的路上有明亮的月光。',
-            '希望可以看到你开心地前来。',
         ],
     },
     {
@@ -419,9 +395,10 @@ export const FINAL_NOTE: string[] = [
 ];
 
 /* ==================================================================
- * 七、14 个委托
+ * 七、13 个委托
  *    顺序 = 文案总表的编号顺序 = `layout.NPC_ORDER` 的绕场顺序（委托 10~14 殿后）。
  *    `kind === 'talk'` 只有委托 1（阿蕾奇诺 → 找林尼说话），其余都是采集/到访。
+ *    委托 5（q5，那维莱特〈雨檐之下的一滴水〉）已随那维莱特一并移除；其余 id 保持不变。
  * ================================================================== */
 
 export const QUESTS: Quest[] = [
@@ -515,30 +492,6 @@ export const QUESTS: Quest[] = [
         ],
         reward: '海鸟的驻足 ×1',
         pointId: 'lamp',
-        count: 1,
-    },
-    {
-        id: 'q5', npc: 'neuvillette', npcName: '那维莱特', title: '雨檐之下的一滴水',
-        kind: 'collect',
-        desc: '今晚没有雨。他说，那就去尝一尝另一处的水。',
-        needLabel: '取月泉净水×1',
-        offer: [
-            '今晚没有雨。我查过记录——这片天空近七日都无降水概率。这是个遗憾，也是一个机会。',
-            '叨扰了。我是那维莱特。',
-            '此地的月泉最为洁净，我尚未品尝过。可否代我取一瓶来？',
-            '我想知道，月亮上的水，和提瓦特的水有什么不同。',
-        ],
-        progress: [
-            '样本尚未取得。我只是……有些期待。',
-        ],
-        deliver: [
-            '多谢。',
-            '……比雨更静，比雨更冷。',
-            '如潮水会记住每一道岸线，我亦会记住今晚。这一滴水，我会单独记下。',
-            '今晚这场宴席，我本以为自己只是来观礼的。……你也要多喝热水。水会治愈一切。',
-        ],
-        reward: '缥雨一滴 ×1',
-        pointId: 'spring',
         count: 1,
     },
     {
@@ -755,14 +708,13 @@ export const POINT_COPY: Record<string, PointCopy> = {
     /* ── 任务① 的两个点位 ── */
     /* ★ 2026-10-18（用户 m00863 任务6）：旧木桌换成会场边上的月牙石桌，
      *   标签跟着改 —— 原文「窗前的书桌」已经和场景对不上了（月夜草地，没有窗）。 */
-    desk: { label: '月牙石桌', hint: '按 F 写邀请函（x/11）', okText: '' },
+    desk: { label: '月牙石桌', hint: '按 F 写邀请函（x/10）', okText: '' },
     mailbox: { label: '林间信箱', hint: '按 F 投递邀请函', okText: '' },
 
     /* ── 采集点 ── */
     tea: { label: '野茶丛', hint: '按 F 采几片', okText: '你摘了几片新叶，\n指头上留了一点青味。' },
     rose: { label: '虹彩蔷薇', hint: '开得正好，颜色像假的', okText: '你挑了三朵开得最像假的花，\n小心地连茎折下来。' },
     lamp: { label: '水下的一点光', hint: '按 F 打捞', okText: '你把绳子放下去，又慢慢收回来。\n一盏小灯挂在绳头上，还滴着水。' },
-    spring: { label: '月泉', hint: '按 F 取一滴水', okText: '泉水平得不像话。\n你用瓶口轻轻一碰，就取到了。' },
     lantern: { label: '月灵灯', hint: '按 F 点亮', okText: '灯芯亮起来，\n一圈很软的光落在桌面上。' },
     litter: { label: '散落的小物件', hint: '按 F 捡起来', okText: '你弯腰捡起地上的东西。\n不知道是谁掉的，先收着吧。' },
     roadend: { label: '夜路的尽头', hint: '按 F 站一会儿', okText: '风从很远的地方过来。\n你在这儿站了一会儿。' },

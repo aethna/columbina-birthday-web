@@ -95,16 +95,14 @@ export function createGlider(player: T.Group, bones: Bone[], height: number) {
     player.add(root);
 
     let bank = 0, previous = player.rotation.y, time = 0, wind = 0, pitch = 0;
-    function update(motion: Locomotion, dt: number, held = false) {
+    function update(motion: Locomotion, dt: number, _held = false) {
         const open = motion.glideWeight, yaw = player.rotation.y;
         const delta = Math.atan2(Math.sin(yaw - previous), Math.cos(yaw - previous));
         previous = yaw;
-        // 长按越过最高点前先起风。触地时翼可立即隐藏，发梢/衣摆则延迟落回原解算。
-        const rising = held && motion.mode === 'jump';
+        // 风之翼由空格边沿切换（locomotion.glideOn），不再依赖长按；触地时翼可立即隐藏。
         const landing = motion.landingTime >= 0 || (motion.mode === 'fall' && motion.glideTime > 0);
-        if (motion.teleport || (!open && !rising && !landing)) wind = pitch = 0;
+        if (motion.teleport || (!open && !landing)) wind = pitch = 0;
         else if (open) wind = 1;
-        else if (rising) wind = 1 - T.MathUtils.smoothstep(motion.vy,0,2.45);
         else wind = Math.max(0, wind - dt / .36);
         if (wind) {
             time += dt;

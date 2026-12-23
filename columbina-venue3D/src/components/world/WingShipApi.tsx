@@ -5,9 +5,8 @@
  * 用户 m03778（逐字）：「建模太不还原。我建议你去找参考图生成建模的免费AI或者直接找
  * 类似的成品。另外这个模型，应该在原神本地游戏数据里有。三条路一起做」
  *
- *   路 2（本地原神素材）：**已穷举三条 dump，确认没有这艘船。**
- *       `公用区\素材\yq_probe\Mesh` 搜 `Ndkl|NodKrai` 命中 30 个、搜 `fly|Hover|Glide`
- *       命中 25 个、搜 `Ship|Ark|Boat` 也过了一遍，没有带翼飞船；
+ *   路 2（本地原神素材）：**已穷举三条 dump，确认没有这艘船。**完整搜索结论见历史存档；
+ *       唯一相似的月牙小舟原始源已整理到 `公用区\素材\道具\原神解包源\月船\`，
  *       `公用区\霜月素材\`（2391 个文件）里所有 `Property_Ani*` 只有
  *       `Prop_Lunaris{Fruit,Shield,Core,Boost,PT}*` 与 `Prop_MoonFairy{Flower,Hat}_01`
  *       —— 都是道具/植被，没有船。
@@ -56,6 +55,7 @@ import { CRATERS, worldHeightCPU, LAKE_ON, POND_R_OUT, nearestRegionCenter } fro
 import { setShipKeepOut } from '../../core/world/keepOut';
 import { syncKeepOutUniforms } from '../grass/hooks/useGrassUniforms';
 import { placeOnTerrain } from './MoonShip';
+import { finishShipMaterial } from './shipFinish';
 
 import shipGlbUrl from '../../assets/wingship_api/Ship01.glb?url';
 import lodUrl from '../../assets/wingship_api/Ship01-lod.glb?url';
@@ -158,6 +158,10 @@ async function buildApi(url:string, sb: string[]): Promise<THREE.Group | null> {
     );
 
     let meshCount = 0;
+    // 远档 LOD 屏幕占比小，发光略抬一点；近档保持基准。两档共用同一套收尾，
+    // 只复用 GLB 自带的 map/normal/AO，不请求新贴图、不增加网格/材质/绘制。
+    // `?wemis=` 仍有效：以原默认 0.05 为基准缩放整套发光收尾。
+    const finishGlow = (url === lodUrl ? 1.15 : 1) * (API_EMIS / 0.05);
     gltf.scene.traverse((o: any) => {
         if (!o.isMesh) return;
         meshCount++;
@@ -166,10 +170,9 @@ async function buildApi(url:string, sb: string[]): Promise<THREE.Group | null> {
         if (src?.map) m.map = src.map;
         if (src?.normalMap) m.normalMap = src.normalMap;
         if (src?.aoMap) m.aoMap = src.aoMap;
-        m.roughness = API_ROUGH;
-        m.metalness = API_METAL;
-        m.emissive.setRGB(0.60, 0.66, 0.82); // 冷白，避免夜景纯黑
-        m.emissiveIntensity = API_EMIS;
+        if (src?.aoMapIntensity !== undefined) m.aoMapIntensity = src.aoMapIntensity;
+        if (src?.color) m.color.copy(src.color);
+        finishShipMaterial(m, { roughness: API_ROUGH, metalness: API_METAL, glow: finishGlow });
         m.side = THREE.FrontSide;
         o.material = m;
         o.castShadow = false;

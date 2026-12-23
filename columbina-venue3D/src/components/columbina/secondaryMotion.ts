@@ -2819,11 +2819,21 @@ function rebuildRepel(rig: SecondaryRig): void {
  *                「骨头的世界位移」里出来的，再叠一个速度驱动项会重复计入。
  *                保留参数只是为了不改调用点，将来做「风」可以用。
  */
+export interface SecondaryRideDrive {
+    /** 风矢量（世界水平速度，m/s）；缺省 = vx/vz。乘车时传「相对车体的速度」，让车厢内起风与走路一致。 */
+    wvx?: number;
+    wvz?: number;
+    /** 速度上限（m/s，>0 生效）：风矢量模长与 flare/side/hem 的速度信号都夹到该值以内。 */
+    cap?: number;
+    /** 竖直位移补偿速度（m/s）：升降梯上下时抵消粒子的世界惯性，避免衣服被竖直拖拽掀起来。 */
+    vy?: number;
+}
 export function updateSecondary(
     rig: SecondaryRig | null,
     dt: number,
     vx = 0,
     vz = 0,
+    drive?: SecondaryRideDrive,
 ): void {
     if (!rig || rig.n === 0) return;
     const _t0 = performance.now();
@@ -2919,19 +2929,29 @@ export function updateSecondary(
     const sideHiHi = rig.sideHiHi;
     const sideHiK = rig.sideHiK;
     // ★ 风：角色世界速度的反方向（走路带起的风把裙子/头发吹向身后）
+    //   乘车/乘升降梯时由 drive 提供「相对车体的风矢量」与速度上限（walk = 走路同档）。
+    const spdCap = drive?.cap ?? 0;
+    let wvx = drive?.wvx ?? vx, wvz = drive?.wvz ?? vz;
+    if (spdCap > 0) {
+        const wm = Math.hypot(wvx, wvz);
+        if (wm > spdCap) { const k = spdCap / wm; wvx *= k; wvz *= k; }
+    }
     const wStep = rig.wind * d * d;
-    const wx = -vx * wStep, wz = -vz * wStep;
+    const wx = -wvx * wStep, wz = -wvz * wStep;
 
     /* ★★★ 角色位移补偿（`carry`，见 `SecondaryOptions.carry` 的长注释）：
      *   本求解器在世界坐标里做 Verlet，锚点（骨头的世界位置）跟着角色走、粒子不跟，
      *   于是稳态落后 `lag ≈ v / 刚度`（实测 1.45 m/s 走路时前襟被拖到身后 30 cm）。
      *   把这一帧的位移**同时**补进 `particle` 与 `particlePrev`（两者都补 = 不产生速度），
      *   等价于在角色的移动坐标系里解算。⚠️ 必须在 Verlet 之前、且每帧都做。 */
-    if (carry > 0 && (vx !== 0 || vz !== 0)) {
+    const cy = (drive?.vy ?? 0) * d * carry;
+    if (carry > 0 && (vx !== 0 || vz !== 0 || cy !== 0)) {
         const cx = vx * d * carry, cz = vz * d * carry;
         for (let i = 0; i < n * 3; i += 3) {
             particle[i] += cx; particle[i + 2] += cz;
             particlePrev[i] += cx; particlePrev[i + 2] += cz;
+            particle[i + 1] += cy;
+            particlePrev[i + 1] += cy;
         }
     }
 
@@ -2992,6 +3012,7 @@ export function updateSecondary(
         }
         rig._flareRootPrev[0] = _vRootPos.x;
         rig._flareRootPrev[1] = _vRootPos.z;
+        if (spdCap > 0 && spd > spdCap) spd = spdCap;
         const t = (spd - 0.12) / Math.max(1e-3, flareSpeed - 0.12);
         const u = t < 0 ? 0 : t > 1 ? 1 : t;
         flareAmt = u * u * (3 - 2 * u);            // smoothstep：两端斜率为 0，起停不弹
@@ -3023,6 +3044,7 @@ export function updateSecondary(
         }
         rig._flareRootPrev2[0] = _vRootPos.x;
         rig._flareRootPrev2[1] = _vRootPos.z;
+        if (spdCap > 0 && spd > spdCap) spd = spdCap;
         const t2 = (spd - 0.12) / Math.max(1e-3, sideSpeed - 0.12);
         const u2 = t2 < 0 ? 0 : t2 > 1 ? 1 : t2;
         sideAmt = u2 * u2 * (3 - 2 * u2);
@@ -3050,6 +3072,7 @@ export function updateSecondary(
         }
         rig._hemRootPrev[0] = _vRootPos.x;
         rig._hemRootPrev[1] = _vRootPos.z;
+        if (spdCap > 0 && spd > spdCap) spd = spdCap;
         const t3 = (spd - 0.12) / Math.max(1e-3, sideSpeed - 0.12);
         const u3 = t3 < 0 ? 0 : t3 > 1 ? 1 : t3;
         hemAmt = u3 * u3 * (3 - 2 * u3);

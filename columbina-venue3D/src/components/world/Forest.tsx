@@ -83,7 +83,7 @@ setEmisFade(LEAF_EMIS_FADE_NEAR, LEAF_EMIS_FADE_FAR);
  *  所以这里做两件事：把色相压到**苍白中性灰**（`#b0aca4`，素材1/4 的树干都是
  *  苍白灰白，暖褐方向是错的），并让 `applyBarkShade`
  *  按局部高度做一层**人造遮蔽**（根部暗、往上恢复）补回体积感。零额外 draw call。 */
-const BARK_TINT = new THREE.Color(QSTR('bark') ?? '#b0aca4');
+const BARK_TINT = new THREE.Color(QSTR('bark') ?? '#b7c3cd');
 /** 树皮人造遮蔽：根部保留比例 / 恢复到 1.0 的局部高度（模型单位）。
  *  新树形把 `trunk_h` 降到 1.5~8 m，锚点归一化取 5.0 覆盖大多数物种。 */
 const BARK_AO_FLOOR = QNUM('barkao', 0.42)!;
@@ -403,11 +403,19 @@ async function buildForest(cancelled:()=>boolean): Promise<Built> {
                 // 共用白色底材质，实例色只乘 RGB，不影响亮度抠图。夜间自发光也沿用同一颜色。
                 const foliage = new THREE.InstancedBufferAttribute(new Float32Array(CAP*3),3);
                 geo.setAttribute('sprayTint',foliage);
-                const tint = THREE.TSL.attribute('sprayTint','vec3');
+                const { attribute, positionWorld, cameraPosition, length, smoothstep, mix, vec3, vec4, float, oneMinus } = THREE.TSL;
+                const tint = attribute('sprayTint','vec3');
                 const mat = makeLeafMaterial(src,'#ffffff',LEAF_GAIN,LEAF_EMIS);
                 // makeLeafMaterial 在有、无贴图两条分支均已构建 colorNode。
-                mat.colorNode = mat.colorNode!.mul(THREE.TSL.vec4(tint,1));
-                if(mat.emissiveNode)mat.emissiveNode = mat.emissiveNode.mul(tint);
+                const leafBase = mat.colorNode!;
+                const leafRgb = leafBase.rgb.mul(tint);
+                // 远山树冠渐退蓝紫：按相机距离把叶色收向同明度夜蓝紫，保留冠形明暗与白天的冷暖层次。
+                const farK = smoothstep(float(20), float(95), length(positionWorld.sub(cameraPosition)))
+                    .mul(float(0.50)).mul(oneMinus(uSkyBlend).mul(0.65).add(0.35));
+                const leafLuma = leafRgb.dot(vec3(0.2126, 0.7152, 0.0722));
+                const moonLeaf = vec3(0.42, 0.50, 0.80).mul(leafLuma.mul(1.55).add(0.015));
+                mat.colorNode = vec4(mix(leafRgb, moonLeaf, farK), leafBase.a);
+                if(mat.emissiveNode)mat.emissiveNode = mat.emissiveNode.mul(mix(tint, vec3(0.72, 0.70, 1.12), farK));
                 add(mat,foliage);
             } else if (isCard) {
                 add(makeCutoutMaterial(src, FOREST_GAIN, FOREST_EMIS));
@@ -498,7 +506,9 @@ function refill(built: Built, camX: number, camZ: number, seed: number, nearTree
         const list = built.byKey.get(p.key);
         if (!list) return;
         total++;
-        addTreeCollider(p.key, p.x, p.z, p.h, p.sxz);
+        /* V17：把实例旋转也交给碰撞表 —— 团冠 / 伞形 / 垂枝的实测木心不在放置点，
+         * 偏移必须跟着 rot 转；每件只在这里登记一次（不在下面的材质槽循环里）。 */
+        addTreeCollider(p.key, p.x, p.z, p.h, p.sxz, p.rot);
         for (const slot of list) {
             const i = cursor.get(slot) ?? 0;
             if (i >= CAP) { capped++; continue; }
@@ -769,7 +779,13 @@ export function RailCanopy({visible,riding,nearTrees}:{visible:boolean; riding:b
                 _q.setFromEuler(_e.set(0,tree.rot,0));
                 mesh.setMatrixAt(count,_m.compose(_p,_q,_s.set(w,h,w)));
                 const [r,g,blue]=tree.leafRGB!,gain=.86+.22*Math.sin(tree.rot*3);
-                batch.shade.setXYZ(count,r*gain,g*gain,blue*gain);
+                // 远冠（林海）沿用同一套叶色，按冠层距离渐退蓝紫，远景更有空气感。
+                const d=Math.sqrt(d2), k=THREE.MathUtils.smoothstep(d,CANOPY_RADIUS*.40,CANOPY_RADIUS)*.50
+                    *(0.35+0.65*(1-uSkyBlend.value));
+                const lr=r*gain, lg=g*gain, lb=blue*gain;
+                const ll=.2126*lr+.7152*lg+.0722*lb;
+                const mr=.42*ll*1.55+.015, mg=.50*ll*1.55+.015, mb=.80*ll*1.55+.015;
+                batch.shade.setXYZ(count, lr+(mr-lr)*k, lg+(mg-lg)*k, lb+(mb-lb)*k);
             }
             for(const b of batches.values())for(const {mesh,shade} of b.pages){
                 mesh.visible=mesh.count>0;

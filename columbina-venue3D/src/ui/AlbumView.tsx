@@ -282,6 +282,8 @@ export function AlbumView() {
                                         border: `1px solid ${
                                             c.feast ? GOLD : isHover ? 'rgba(255,255,255,0.55)' : PLAIN
                                         }`,
+                                        // 合影是横图：独占一整行展示全幅，不挤在 190px 的小格里
+                                        gridColumn: c.feast ? '1 / -1' : undefined,
                                         borderRadius: 8,
                                         overflow: 'hidden',
                                         background: 'rgba(255,255,255,0.03)',
@@ -304,7 +306,9 @@ export function AlbumView() {
                                                 display: 'block',
                                                 width: '100%',
                                                 aspectRatio: '16 / 10',
-                                                objectFit: 'cover',
+                                                // 合影横图用 contain 保证全幅（不裁脸）；高度封顶后两侧留暗底，不撑出屏幕
+                                                maxHeight: c.feast ? '54vh' : undefined,
+                                                objectFit: c.feast ? 'contain' : 'cover',
                                                 background: '#0a0c12',
                                             }}
                                         />

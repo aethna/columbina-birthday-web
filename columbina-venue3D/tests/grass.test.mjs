@@ -182,3 +182,40 @@ test('小径、座位与采集点仅压矮并有软边；跨区重定位后同�
     assert.equal(field.update(-10, 13, 2, () => {}), true);
     assert.equal(sample(-5.2,3), 1);
 });
+
+test('草地色调：近景成片明暗幅度受控，15→30 m 收平，远处乘性差异回到 1', async () => {
+    const {
+        GRASS_TONE_NEAR, GRASS_TONE_FAR, GRASS_PATCH_AMPLITUDE,
+        GRASS_FAR_NORMAL_FLATTEN, GRASS_FAR_COLOR_FLATTEN,
+        grassToneFade, grassPatch, grassToneFactor,
+    } = await load('grassTone');
+    assert.equal(typeof grassToneFactor, 'function', '缺少 grassTone 模型');
+    assert.equal(GRASS_TONE_NEAR, 15);
+    assert.equal(GRASS_TONE_FAR, 30);
+    assert.ok(GRASS_PATCH_AMPLITUDE > 0 && GRASS_PATCH_AMPLITUDE <= 0.15);
+    assert.ok(GRASS_FAR_NORMAL_FLATTEN >= 0.85 && GRASS_FAR_NORMAL_FLATTEN <= 1, '远处法线收平强度不足');
+    assert.ok(GRASS_FAR_COLOR_FLATTEN >= 0.85 && GRASS_FAR_COLOR_FLATTEN <= 1, '远处颜色收平强度不足');
+    assert.equal(grassToneFade(GRASS_TONE_NEAR), 0);
+    assert.equal(grassToneFade(GRASS_TONE_FAR), 1);
+    assert.ok(Math.abs(grassToneFade((GRASS_TONE_NEAR + GRASS_TONE_FAR) / 2) - 0.5) < 1e-9);
+    // 远处任何簇/叶/位置差异都被收平到 1；半程只收一半。
+    for (const [clump, blade] of [[0.9, 0.95], [1.1, 1.03]]) {
+        assert.equal(grassToneFactor(GRASS_TONE_FAR, clump, blade, 3, -7), 1);
+        assert.equal(grassToneFactor(80, clump, blade, 3, -7), 1);
+        const half = (clump + (1 - clump) * 0.5) * (blade + (1 - blade) * 0.5);
+        assert.ok(Math.abs(grassToneFactor(22.5, clump, blade, 0, 0) - half) < 1e-9, '半程只收一半');
+        assert.ok(Math.abs(grassToneFactor(0, clump, blade, 0, 0) - clump * blade) < 1e-9, '近处保留簇/叶差异');
+    }
+    // 成片缓变：近处有明暗簇，但幅度受限；均值≈1（不改整体亮度）。
+    let sum = 0, n = 0, min = Infinity, max = -Infinity;
+    for (let x = 0; x < 120; x += 0.37) for (let z = 0; z < 120; z += 0.41) {
+        const p = grassPatch(x, z);
+        assert.ok(p >= -1 && p <= 1, `patch ${p} 越界`);
+        const f = grassToneFactor(0, 1, 1, x, z);
+        min = Math.min(min, f); max = Math.max(max, f);
+        sum += f; n++;
+    }
+    assert.ok(max - min > 0.1, `近景没有成片明暗：${min}..${max}`);
+    assert.ok(max - min <= 2 * GRASS_PATCH_AMPLITUDE + 1e-6, `近景明暗幅度过大：${min}..${max}`);
+    assert.ok(Math.abs(sum / n - 1) < 0.02, `整体亮度均值偏移 ${sum / n}`);
+});

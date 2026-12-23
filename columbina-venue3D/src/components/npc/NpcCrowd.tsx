@@ -48,6 +48,10 @@
  *   ?npcperf=0        关闭本轮剔除、调度、复用、缩图、预热及共享骨骼缓冲；保留安全回收
  *   ?npcviewbounds=0 / npcactivity=0 / npcskinbuffers=0  分别回退绘制、离屏更新、共享缓冲
  *   ?npctexwarm=0 / npctexshare=0 / npcmodelshare=0 / npctexlimit=0  分别回退对应资源策略
+ *   ?npcseatlod=0      关掉宴会坐姿中景轻材质（仅 sit+full+npclod 开启时生效；缺省开）
+ *   ?npcseatlodrestore=4 / npcseatlodlight=5  近景恢复原 MMD / 中景进轻材质的距离（米，滞回）
+ *   ?npcseatwarm=0     关掉站姿阶段提前建坐姿轻档 rig 并渐进预热（缺省开；仅共享会话+坐姿 LOD 开时生效）
+ *   ?npcapproach=0     关掉站姿阶段「走近 proxy/hidden 角色」的真实站姿材质渐进预热（缺省开；仅站姿+全员 ready）
  *   ?npcmotion=<url>  换站立参考动作（缺省哥伦比娅的 `05_standard_loop.vmd`）
  *   ?npcarmk=<n>      站姿平均采样的相位数（2..24，缺省 8）
  *   ?npcidle=0        关掉待机微动（`0` 时与烘焙姿势**逐位相同**，做对照）
@@ -95,7 +99,12 @@ import { disposeMmdModel, ThreeMmdLoader } from '@yohawing/three-mmd-loader';
 import { createMmdTslPipeline } from '@yohawing/three-mmd-loader/webgpu';
 import { basisLoader } from '@core/hooks/useKTX2Texture';
 import { createNpcTextureLoader } from './NpcTextureAssets';
+import { createNpcAlphaLookup, type NpcAlphaPalette } from './NpcAlpha';
+import { createNpcProxyField, npcFocalPx, npcLodPx, resolveNpcLodTier,
+    NPC_LOD_DEFAULTS, type NpcLodThresholds, type NpcLodTier, type NpcProxyField,
+    type NpcProxyMember } from './NpcLod';
 import npcTexturesByPath from './npcTextures.json';
+import npcAlphaJson from './npcAlpha.json';
 import { QNUM, QSTR } from '../../core/utils/query';
 import { uTime } from '../../core/shaders/uniforms';
 import { SUN_REF } from '../DirectionalLight';
@@ -105,6 +114,14 @@ import { attachMmdViewBounds, buildMmdBoneBounds } from '../columbina/MmdViewBou
 import { attachMmdSkeletonBuffers } from './MmdSkeletonBuffers';
 import { captureRestPose, nextNpcIndex, NpcHolder, prepareNpcTextures, restoreRestPose,
     updateNpcActivity, waitForNpcFrame, type NpcModel } from './NpcStream';
+import * as SeatLodMod from './SeatedLod';
+import type { SeatLodRig } from './SeatedLod';
+import * as SeatWarmMod from './seatWarm';
+import type { SeatWarmRunner } from './seatWarm';
+import * as ApproachWarmMod from './approachWarm';
+import type { ApproachWarmRunner, NpcApproachTarget, NpcApproachWarmView } from './approachWarm';
+import * as SeatTierMod from './seatTier';
+import type { NpcSeatLodThresholds, NpcSeatMaterialTier, NpcSeatRestoreThresholds } from './seatTier';
 import { qualityProfile } from '../../core/quality';
 import { useGameStore } from '../../core/store/gameStore';
 import { useGameStore2 } from '../../core/game/questStore';
@@ -114,11 +131,13 @@ import { QUESTS } from '../../core/game/copy';
 import { questArrowState } from '../../ui/guideState';
 /* 座次几何的**唯一真值**在 `Banquet.tsx`（`seatSpots()`）—— 桌子改 `?bh=` /
  * `?bseg=` 时座位会跟着走，两边不会对不上。 */
-import { BANQUET_ON, seatSpots } from '../venue/Banquet';
+import { BANQUET_ON, BANQUET_X, BANQUET_Z, seatSpots } from '../venue/Banquet';
 /* ★ task-4：NPC 撒到整张地图之后必须避开「道具肚子」和「委托点位」——
  * 前者靠 `keepOutFactor`（与草地/角色碰撞同一份真值），后者靠 `layout.POINT_SPOTS`。 */
 import { CRATER_XZ, NPC_STAND_XZ, POINT_SPOTS, pointXZ } from '../../core/game/layout';
 import { keepOutFactor } from '../../core/world/keepOut';
+import { applyCharacterRenderLayers, tagCharacterRenderLayers } from '../../core/characterRenderLayer';
+import { registerCharacterBrightnessLight } from '../../core/characterBrightness';
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 1. URL 开关
@@ -131,6 +150,42 @@ const NPC_SHARED_SKINNING = NPC_PERF && QNUM('npcskinbuffers', 1) > 0;
 const NPC_WARM_TEXTURES = NPC_PERF && QNUM('npctexwarm', 1) > 0;
 const NPC_SHARE_TEXTURES = NPC_PERF && QNUM('npctexshare', 1) > 0;
 const NPC_SHARE_MODELS = NPC_SHARE_TEXTURES && QNUM('npcmodelshare', 1) > 0;
+/** 远端真 LOD（`?npclod=0` 关掉，全部角色回退全模绘制，做 A/B 对照）。 */
+const NPC_LOD = NPC_PERF && QNUM('npclod', 1) > 0;
+/** 宴会坐姿中景材质 LOD：仅 sit && full && NPC_LOD；`?npcseatlod=0` 回退原 MMD。 */
+const NPC_SEAT_LOD = NPC_LOD && QNUM('npcseatlod', 1) > 0;
+/** 站姿阶段提前建好坐姿轻档 rig 并渐进预热（仅常规共享会话 + LOD 开时生效；
+ *  `?npcseatwarm=0` 回退到坐姿阶段再建 rig / 不预热）。 */
+const NPC_SEAT_WARM = NPC_SEAT_LOD && QNUM('npcseatwarm', 1) > 0;
+/** 站姿阶段「首次走近 proxy/hidden 角色」的真实站姿全材质渐进预热（`?npcapproach=0` 关闭）。 */
+const NPC_APPROACH = NPC_LOD && QNUM('npcapproach', 1) > 0;
+/** 近于 restoreDist 恢复原 MMD、远于 lightDist 用轻材质，中间带回差防抖。 */
+const NPC_SEAT_LOD_T: NpcSeatLodThresholds = {
+    restoreDist: QNUM('npcseatlodrestore', SeatTierMod.NPC_SEAT_LOD_DEFAULTS?.restoreDist ?? 4)!,
+    lightDist: QNUM('npcseatlodlight', SeatTierMod.NPC_SEAT_LOD_DEFAULTS?.lightDist ?? 5)!,
+};
+/** light → 非焦点近景 full 的稳定门槛（约 0.18s；快速转镜/甩镜头时不切回原 MMD）。 */
+const NPC_SEAT_RESTORE_T: NpcSeatRestoreThresholds = {
+    hold: QNUM('npcseatlodhold', SeatTierMod.NPC_SEAT_RESTORE_DEFAULTS?.hold ?? 0.18)!,
+    maxStep: SeatTierMod.NPC_SEAT_RESTORE_DEFAULTS?.maxStep ?? 0.05,
+    maxMoveSpeed: SeatTierMod.NPC_SEAT_RESTORE_DEFAULTS?.maxMoveSpeed ?? 4.5,
+    maxTurnSpeed: SeatTierMod.NPC_SEAT_RESTORE_DEFAULTS?.maxTurnSpeed ?? 1.5,
+};
+/** LOD 阈值（URL 可调，缺省见 NpcLod.ts 文件头）。首次真实跑帧/探针时求值，
+ *  这样只做名册/座次纯函数的测试可以整体 stub 掉 NpcLod 模块。 */
+let _npcLodT: NpcLodThresholds | null = null;
+function npcLodThresholds(): NpcLodThresholds {
+    return _npcLodT ??= {
+        fullPx: QNUM('npclodfullpx', NPC_LOD_DEFAULTS.fullPx)!,
+        backPx: QNUM('npclodbackpx', NPC_LOD_DEFAULTS.backPx)!,
+        enterDist: QNUM('npclodenter', NPC_LOD_DEFAULTS.enterDist)!,
+        backDist: QNUM('npclodback', NPC_LOD_DEFAULTS.backDist)!,
+        hidePx: QNUM('npclodhidepx', NPC_LOD_DEFAULTS.hidePx)!,
+        hideDist: QNUM('npclodhidedist', NPC_LOD_DEFAULTS.hideDist)!,
+        backHidePx: QNUM('npclodbackhidepx', NPC_LOD_DEFAULTS.backHidePx)!,
+        backHideDist: QNUM('npclodbackhidedist', NPC_LOD_DEFAULTS.backHideDist)!,
+    };
+}
 const NPC_LIMIT_TEXTURES = NPC_PERF && QNUM('npctexlimit', 1) > 0;
 const NPC_KTX = NPC_LIMIT_TEXTURES && QNUM('ktx', 1) > 0 && QNUM('npcktx', 1) > 0;
 /** 基准姿势：`stand`（缺省，老的站立线）/ `sit`（围长桌坐下）。
@@ -247,7 +302,7 @@ const NPC_YAW = Math.round(QNUM('npcyaw', 2)!);
  *  保留 `ring` 是因为「15 人环带群像」是 §0.8 的既有验收基线（`_logs/npc/`），
  *  改缺省会把它推翻 —— 要对照就 `?npclayout=ring`。 */
 const NPC_LAYOUT = (QSTR('npclayout') ?? 'table').toLowerCase();
-const NPC_LIMIT = Math.max(1, Math.round(QNUM('npcn', 15)!));
+const NPC_LIMIT = Math.max(1, Math.round(QNUM('npcn', 14)!));
 /** 球面「加算」层改加算混合（与 `MmdCharacter` 的 `?mmdadd` 对应，`0` 关掉做对照） */
 const NPC_ADD = QSTR('npcadd') !== '0';
 /** 漫反射贴图自带 alpha 的材质开 alphaTest（与 `?mmdalpha` 对应） */
@@ -263,6 +318,9 @@ const NPC_IDLE_SPEED = QNUM('npcidlespeed', 1)!;
 /** 哥伦比娅站在 `?char=` 缺省位（0, 0, -10）—— 别人别跟她叠在一起 */
 const COLUMBINA_XZ: [number, number] = [0, -10];
 const COLUMBINA_KEEPOUT = 3.0;
+/** 宴会桌心（世界 x/z）：真实值来自 Banquet.tsx（?bx= 可移动）；模块被单测 stub 掉时退回缺省。 */
+const FEAST_TABLE_X = Number.isFinite(BANQUET_X) ? BANQUET_X : 0;
+const FEAST_TABLE_Z = Number.isFinite(BANQUET_Z) ? BANQUET_Z : -6.61;
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 2. 角色名册
@@ -283,7 +341,6 @@ const ROSTER: NpcDef[] = [
     { id: 'lauma', name: '菈乌玛' },
     { id: 'lyney', name: '林尼' },
     { id: 'lynette', name: '琳妮特' },
-    { id: 'neuvillette', name: '那维莱特' },
     { id: 'naifuer', name: '奈芙尔' },
     { id: 'lumine', name: '女主角·荧' },
     { id: 'sandrone', name: '桑多涅' },
@@ -405,8 +462,8 @@ function scatterSpots(n: number, o: ScatterOpts): NpcSpot[] {
              * 走 `spots` prop 时根本不会进这个分支（`o.fixed` 在上面就 return 了），
              * 这条分支只服务 `?npclayout=table` 的单挂调试。 */
             const rid = ROSTER[i % ROSTER.length]?.id ?? '';
-            const s = seats[seatIndex(rid) % seats.length];
-            /* 朝向对准桌心，再叠一点确定性抖动，免得 15 个人像仪仗队一样齐。 */
+            const s = npcSeatAt(seats, rid) ?? seats[0] ?? { x: 0, z: 0, yaw: 0 };
+            /* 朝向对准桌心，再叠一点确定性抖动，免得 14 个人像仪仗队一样齐。 */
             const j = (hash01(i, 5, o.seed + 4) - 0.5) * 0.42;
             const yaw = s.yaw + j;
             /* 坐姿时朝桌心挪一点：座位点是「站着的人」的位置（离桌沿 `SEAT_D = 0.42`），
@@ -538,15 +595,37 @@ export function npcRingSpot(id: string): NpcSpot | null {
 const SEAT_ORDER: readonly string[] = [
     'furina', 'lauma', 'lyney', 'lynette',                    // 0..3   左手边远端
     'lumine', 'paimon', 'aether',                             // 4..6   左手边靠主位：荧 / 派蒙 / 空
-    'neuvillette', 'naifuer', 'ineffa', 'arlecchino', 'aino', 'flins',   // 7..12  右手边远端
-    'sandrone',                                               // 13     右手边靠主位
-    'freminet',                                               // 14     主位正对面的远端
+    'naifuer', 'ineffa', 'arlecchino', 'aino', 'flins',       // 7..11  右手边远端
+    'sandrone',                                               // 12     右手边靠主位
+    'freminet',                                               // 13     主位正对面的远端
 ];
 
-/** roster id → 座位索引。表只有 15 项且只在加载期调一次，线性查足够。 */
+/** roster id → 座位索引。表只有 14 项（对应 `Banquet.seatSpots()` 的 0..13，
+ *  索引 14 是留给哥伦比娅/空椅的主位，不在 `SEAT_ORDER` 里），加载期调一次，线性查足够。 */
 function seatIndex(id: string): number {
     const k = SEAT_ORDER.indexOf(id);
     return k < 0 ? 0 : k;
+}
+
+/** 离线贴图均值 alpha 查表（优先于 canvas 缩略读回）——只读元数据，避免白发黑发误判。 */
+const NPC_ALPHA_TABLE: Record<string, number> = npcAlphaJson.alpha;
+const NPC_ALPHA_PALETTES: Record<string, NpcAlphaPalette> = npcAlphaJson.palettes;
+const NPC_KTX_TO_SRC: Record<string, string> = Object.fromEntries(
+    Object.entries(npcTexturesByPath as Record<string, string>).map(([src, ktx]) => [ktx, src]));
+const npcOfflineAlpha = createNpcAlphaLookup(NPC_ALPHA_TABLE, NPC_KTX_TO_SRC);
+
+/** LOD 视线向量复用的暂存（每帧只在一个 useFrame 里用，不跨帧保存）。 */
+const _lodEye = new THREE.Vector3();
+/** 相机帧间采样暂存（位置/朝向变化 → 近景恢复短稳定判定）。 */
+const _seatCamPos = new THREE.Vector3();
+const _seatCamQuat = new THREE.Quaternion();
+
+/** 宴会阶段 NPC 可用的座位数：只取 `seatSpots()` 前 `SEAT_ORDER.length` 席，
+ *  绝不能把任何 NPC 映射到主位（索引 14）。 */
+function npcSeatAt(seats: readonly NpcSpot[], id: string): NpcSpot | undefined {
+    const n = Math.min(seats.length, SEAT_ORDER.length);
+    if (n <= 0) return undefined;
+    return seats[seatIndex(id) % n];
 }
 
 /** 某个 NPC 在**宴会阶段**（桌边座次）的世界落点。查不到返回 `null`。 */
@@ -556,7 +635,8 @@ export function npcSeatSpot(id: string): NpcSpot | null {
     const seats = seatSpots();
     if (!seats.length) return null;
     /* 座位由 `SEAT_ORDER` 指定（主位左右手边有固定邻居），**不是**按名册序号顺排。 */
-    const s = seats[seatIndex(id) % seats.length];
+    const s = npcSeatAt(seats, id);
+    if (!s) return null;
     /* 抖动仍按**名册序号**取（跟着人走，换座位不会换抖动），
      * 与 `scatterSpots` 的 table 分支**必须逐字一致**，否则又脱钩。
      * `seed + 4` 里的 `seed` 就是 `NPC_SEED`（见上面的 `scatterOpts`）。 */
@@ -850,12 +930,16 @@ type NpcTexturePool = {
     released: WeakSet<THREE.Texture>;
     closed: boolean;
 };
+/** 站姿阶段提前建好的坐姿轻档 rig（按原 SkinnedMesh 身份缓存）。
+ *  hooks 是这根轻量网格的 MmdSkeletonBuffers 撤销函数，同样归会话所有。 */
+type SeatRigCacheEntry = { rig: SeatLodRig; hooks: (() => void)[] };
 type NpcTextureSession = NpcTexturePool & {
     loader: ThreeMmdLoader | null;
     models: Map<string, ResidentNpc>;
     pipeline: Awaited<ReturnType<typeof createMmdTslPipeline>> | null;
     light: THREE.DirectionalLight | null;
     mounted: boolean;
+    seatRigs: Map<THREE.SkinnedMesh, SeatRigCacheEntry>;
 };
 
 function newStats() {
@@ -889,6 +973,43 @@ interface LiveNpc {
     tail: TailRig[];
     /** 派蒙的悬浮装置：`baseY` 已含悬浮量，`useFrame` 只在其上叠一个小正弦 */
     hover: { holder: NpcHolder; baseY: number; amp: number }[];
+    /** 每名 NPC 当前 LOD 档位（`?npclod=0` 时为空，一律视作 full） */
+    lod: Map<string, NpcLodTier>;
+    /** 最近一帧算出的 px / dist，供探针读数 */
+    lodInfo: Map<string, { px: number; dist: number }>;
+    /** 合并替身场（单 mesh 单 draw）；未开 LOD 时为 null */
+    proxy: NpcProxyField | null;
+    proxyVisible: number;
+    /** 坐姿中景材质 LOD：holder → 轻量蒙皮网格装置（仅 sit && full && NPC_SEAT_LOD 才建） */
+    seats: Map<NpcHolder, SeatLodRig>;
+    /** 轻量网格自己的骨骼 uniform 共享钩子（MmdSkeletonBuffers，按 rig 记录以便释放） */
+    seatHooks: Map<SeatLodRig, (() => void)[]>;
+    /** 上一帧真正用轻材质渲染（full 档可见）的人数与它们合计的轻量 draw 数 */
+    seatLight: number;
+    seatDraws: number;
+    /** 预处理失败/无可用材质组而回退原 MMD 的人数（验收计数） */
+    seatFallbacks: number;
+    /** 每个 holder 当前的近景恢复稳定累计秒数（供切档与探针） */
+    seatHold: Map<NpcHolder, number>;
+    /** 上一帧相机采样（位置、朝向、时间）；首帧 valid=false 不计速度 */
+    seatCamPos: THREE.Vector3;
+    seatCamQuat: THREE.Quaternion;
+    seatCamTime: number;
+    seatCamValid: boolean;
+    /** 站姿阶段「坐姿轻档材质」预热器（仅常规共享会话 + 坐姿 LOD 开且非 sit 时创建） */
+    seatWarm: SeatWarmRunner | null;
+    /** 预热门控用的相机上一帧采样（与坐姿档位判定的 seatCam* 分开，互不影响） */
+    seatWarmCamPos: THREE.Vector3;
+    seatWarmCamQuat: THREE.Quaternion;
+    seatWarmCamTime: number;
+    seatWarmCamValid: boolean;
+    /** 站姿阶段「走近 proxy/hidden 角色」的全材质预热器（仅站姿 + 全员 ready + 开关开） */
+    approach: ApproachWarmRunner | null;
+    /** 每帧 LOD 结果：给 approach 选距离/门控用（与 seatWarm 相机采样分开） */
+    approachEntries: { id: string; tier: NpcLodTier; dist: number }[];
+    approachFocal: number;
+    /** holder → 站姿真实 model.mesh（approach 预热用） */
+    holderMeshes: WeakMap<NpcHolder, THREE.SkinnedMesh>;
 }
 
 function priorityNpc(includeNext = false) {
@@ -952,6 +1073,7 @@ export function VenueNpcCrowd({ sit, spots }: { sit: boolean; spots: NpcSpot[] }
     const session = useMemo<NpcTextureSession | null>(() => NPC_ON && NPC_SHARE_TEXTURES ? {
         ...newTexturePool(), loader: null,
         models: new Map(), pipeline: null, light: null, mounted: false,
+        seatRigs: new Map(),
     } : null, [scene, gl]);
     useEffect(() => {
         if (!session) return;
@@ -962,6 +1084,14 @@ export function VenueNpcCrowd({ sit, spots }: { sit: boolean; spots: NpcSpot[] }
             queueMicrotask(() => {
                 if (session.mounted || session.closed) return;
                 session.closed = true;
+                /* 坐姿轻档 rig 的 skeleton hook 晚于原模型 hook 挂上（在外层），必须先还，
+                 * 再释放 rig 独占的索引/低变体材质，最后才轮到驻留模型与贴图；
+                 * 这样 skeleton.update 的包装链按挂载逆序解开，不会残留失效钩子。 */
+                for (const entry of session.seatRigs?.values?.() ?? []) {
+                    for (const dispose of entry.hooks) safelyRelease(dispose);
+                    safelyRelease(() => entry.rig.dispose());
+                }
+                session.seatRigs.clear();
                 for (const actor of session.models.values()) {
                     for (const dispose of actor.disposeHooks) safelyRelease(dispose);
                     safelyRelease(() => session.pipeline?.detach(actor.model));
@@ -1039,17 +1169,47 @@ export function NpcCrowd({
         pipeline: null, loader: null, models: [], holders: [], clip: null, loop: 0,
         dirty: false, stats: newStats(),
         ready: false, placed: [], errors: [], disposeMeshHooks: [], addFix: 0, alphaFix: 0, idle: [], tail: [], hover: [],
+        lod: new Map(), lodInfo: new Map(), proxy: null, proxyVisible: 0,
+        seats: new Map(), seatHooks: new Map(), seatLight: 0, seatDraws: 0, seatFallbacks: 0,
+        seatHold: new Map(), seatCamPos: new THREE.Vector3(), seatCamQuat: new THREE.Quaternion(),
+        seatCamTime: 0, seatCamValid: false,
+        seatWarm: null, seatWarmCamPos: new THREE.Vector3(), seatWarmCamQuat: new THREE.Quaternion(),
+        seatWarmCamTime: 0, seatWarmCamValid: false,
+        approach: null, approachEntries: [], approachFocal: 0,
+        holderMeshes: new WeakMap<NpcHolder, THREE.SkinnedMesh>(),
     });
 
     useEffect(() => {
         if (!NPC_ON) return;
         let cancelled = false;
+        let releaseBrightness: (() => void) | undefined;
         const textureUpload = new AbortController();
         const L = live.current;
+        L.seatLight = 0; L.seatDraws = 0; L.seatFallbacks = 0;
+        L.seatHold.clear(); L.seatCamValid = false; L.seatCamTime = 0;
+        if (L.seatWarm) safelyRelease(() => L.seatWarm!.clear());
+        L.seatWarm = null;
+        L.seatWarmCamValid = false; L.seatWarmCamTime = 0;
+        if (L.approach) safelyRelease(() => L.approach!.clear());
+        L.approach = null;
+        L.approachEntries.length = 0; L.approachFocal = 0;
         const started = performance.now();
         const pool = textureSession ?? newTexturePool();
         const signal = textureUpload.signal;
         const resident = NPC_SHARE_MODELS ? textureSession : null;
+        /* 站姿阶段渐进预热坐姿轻档：只在「常规 NPC 共享会话（驻留模型）+ 坐姿 LOD 开」
+         * 且当前是站姿时建预热器；坐姿直接复用会话里缓存的同一个 rig。 */
+        if (!sit && NPC_SEAT_WARM && resident && typeof SeatWarmMod.createSeatWarmRunner === 'function') {
+            L.seatWarm = SeatWarmMod.createSeatWarmRunner(scene, { flag: true });
+        }
+        if (!sit && NPC_APPROACH && typeof ApproachWarmMod.createApproachWarmRunner === 'function') {
+            L.approach = ApproachWarmMod.createApproachWarmRunner(scene, { flag: true });
+        }
+        /* 只释放轻量网格独占索引的 GPU 缓冲；共享顶点属性由原模型持有，绝不在这里动。 */
+        const releaseSeatIndex = (attribute: THREE.BufferAttribute) => {
+            const attributes = (gl as unknown as { _attributes?: { delete?: (a: THREE.BufferAttribute) => unknown } })?._attributes;
+            if (attributes && typeof attributes.delete === 'function') attributes.delete(attribute);
+        };
 
         (async () => {
             /* ── 5.1 等太阳 ────────────────────────────────────────────────
@@ -1078,6 +1238,7 @@ export function NpcCrowd({
             mmdLight.target.position.copy(sun.target.position);
             mmdLight.updateMatrixWorld(true);
             mmdLight.target.updateMatrixWorld(true);
+            releaseBrightness = registerCharacterBrightnessLight(mmdLight, 1.0, 'npc');
 
             /* ── 5.2 共享管线 ─────────────────────────────────────────────
              * `createMmdTslPipeline` 会 `await renderer.init()` 并校验真 WebGPU
@@ -1144,14 +1305,35 @@ export function NpcCrowd({
             const spots = scatterSpots(defs.length, scatterOpts);
             const host = groupRef.current;
             if (!host) return;
+            /* ── 5.4′ 远端替身场：14 人共用 1 个合并 mesh（1 draw） ──────────
+             * 全模档/隐藏档的 slot 在 update 里塌缩成零面积；只有 proxy 档
+             * 才写入替身模板。几何与材质随本 effect 生命周期释放。 */
+            const proxy = NPC_LOD
+                ? createNpcProxyField(defs, NPC_ALPHA_PALETTES, { sit })
+                : null;
+            if (proxy) {
+                proxy.mesh.visible = false;
+                /* 挂 scene 而不挂 host：host.children 被探针（mats/bones/front/rel）
+                 * 当作「只有 holder」的索引表，多一个子节点会让 idx 整体错位。 */
+                scene.add(proxy.mesh);
+                L.proxy = proxy;
+            }
+            L.lod.clear();
+            L.lodInfo.clear();
+            L.proxyVisible = 0;
 
             /* ── 5.5 逐个加载 + 烘焙站姿 ─────────────────────────────────── */
             const pending = new Set(defs.map((_, index) => index));
             const rosterIndex = new Map(defs.map((def, index) => [def.id, index]));
+            // 切宴会时若全部模型已缓存，就在原过场里整批就座（黑幕真实加载除外，见下）。
+            const allCached = Boolean(sit && resident && defs.every(d => resident.models.has(d.id)));
+            // 黑幕下真实加载时，缓存命中也要按帧分摊，先给首句一帧机会。
+            const feastCurtain = allCached && Boolean(useGameStore2.getState().feastLoad?.active);
             while (pending.size) {
                 // 把新一位的解码和上一位的首绘拆开；玩家随时可动，不等整批就绪。
                 const step = performance.now();
-                if (NPC_PERF && (pending.size < defs.length || document.hidden)) await waitForNpcFrame(signal, document, window);
+                if (NPC_PERF && (document.hidden || (!allCached && pending.size < defs.length)
+                    || feastCurtain)) await waitForNpcFrame(signal, document, window);
                 if (cancelled) return;
                 const begin = performance.now();
                 let uploadWait = 0;
@@ -1310,6 +1492,10 @@ export function NpcCrowd({
                         const alphaOf = (t: any): number | null => {
                             // 压缩块不能 drawImage；这里用生成时逐像素核过的不透明度。
                             if (t?.userData?.npcMeanAlpha !== undefined) return t.userData.npcMeanAlpha;
+                            // 离线元数据（scripts/npc-alpha.mjs 逐图 32×32 统计）优先；
+                            // 读不到才回退 canvas 现场缩略（KTX2 反查原图路径 / 原图 URL）。
+                            const offline = npcOfflineAlpha(t);
+                            if (offline !== undefined) return offline;
                             const img = t?.image;
                             if (!img || !c2 || !img.width) return null;
                             const k = String(t.uuid ?? '');
@@ -1406,6 +1592,10 @@ export function NpcCrowd({
                             };
                         }
                     }
+
+                    // 人物渲染层级：头发永远在背部衣物之上（用户 任务7）。
+                    tagCharacterRenderLayers(model.mesh);
+                    applyCharacterRenderLayers(model.mesh);
 
                     /* ⑤ 烘焙静态站姿 */
                     const skel = (model.mesh as any)?.skeleton as THREE.Skeleton | undefined;
@@ -1552,6 +1742,7 @@ export function NpcCrowd({
                     });
                     const index = host.children.indexOf(holder);
                     L.holders.splice(index, 0, holder);
+                    L.holderMeshes.set(holder, model.mesh);
                     L.placed.splice(index, 0, {
                         id: def.id, name: def.name, x: +spot.x.toFixed(2), z: +spot.z.toFixed(2),
                         h: +(rawH * s).toFixed(3), mats, bones: bones.length,
@@ -1559,6 +1750,71 @@ export function NpcCrowd({
                     if (resident && actor) resident.models.set(def.id, actor);
                     else { L.models.push(model); L.disposeMeshHooks.push(...disposeHooks); }
                     if (cached) L.stats.reused++;
+                    /* ⑥′ 坐姿中景材质 LOD：必须在烘焙姿势、tagCharacterRenderLayers 与
+                     * holder 入列之后建/复用——桶的 charLayer / alphaTest / 加算修正都取自
+                     * 原材质最终状态。建失败只回退原 MMD，不拖垮整批加载。
+                     *  · sit：优先复用站姿阶段提前建好的同一个 rig（连同其 skeleton hook；
+                     *    缓存归会话所有，本阶段卸载不 dispose，避免二次释放）。
+                     *  · stand：仅共享会话 + 预热开启时提前建 rig 并缓存，保持 full（轻网格
+                     *    隐藏、原 MMD 可见），等全员 ready 后由 seatWarm 零图元渐进预热。 */
+                    if (NPC_SEAT_LOD) {
+                        if (sit) {
+                            const cachedSeat = resident?.seatRigs?.get(model.mesh);
+                            if (cachedSeat && cachedSeat.rig.original === model.mesh
+                                && cachedSeat.rig.mesh.geometry.index != null) {
+                                safelyRelease(() => cachedSeat.rig.setTier('full'));
+                                L.seats.set(holder, cachedSeat.rig);
+                            } else {
+                                try {
+                                    const rig = SeatLodMod.createSeatLodRig(model.mesh, {
+                                        releaseIndex: releaseSeatIndex,
+                                        feastTableX: FEAST_TABLE_X, feastTableZ: FEAST_TABLE_Z,
+                                    });
+                                    if (rig) {
+                                        L.seats.set(holder, rig);
+                                        /* 轻量网格也共用原 Skeleton 的骨矩阵：挂同一套共享 uniform 钩子，
+                                         * 否则每个低变体材质会各建一份骨矩阵 uniform 缓冲并逐帧上传。 */
+                                        if (NPC_SHARED_SKINNING && isWebGPURenderer(gl)) {
+                                            const hooks: (() => void)[] = [];
+                                            try {
+                                                const undo = attachMmdSkeletonBuffers(gl, rig.mesh);
+                                                if (typeof undo === 'function') hooks.push(undo);
+                                            } catch (e) {
+                                                console.warn(`[npc] ${def.id} 坐姿材质 LOD 骨骼缓冲共享失败，沿用默认路径`, e);
+                                            }
+                                            L.seatHooks.set(rig, hooks);
+                                        }
+                                    } else L.seatFallbacks++;
+                                } catch (e) {
+                                    L.seatFallbacks++;
+                                    console.warn(`[npc] ${def.id} 坐姿材质 LOD 预处理失败，回退原 MMD`, e);
+                                }
+                            }
+                        } else if (NPC_SEAT_WARM && resident && !resident.seatRigs?.has(model.mesh)
+                            && typeof SeatLodMod.createSeatLodRig === 'function') {
+                            try {
+                                const rig = SeatLodMod.createSeatLodRig(model.mesh, {
+                                    releaseIndex: releaseSeatIndex,
+                                    feastTableX: FEAST_TABLE_X, feastTableZ: FEAST_TABLE_Z,
+                                });
+                                if (rig) {
+                                    const hooks: (() => void)[] = [];
+                                    if (NPC_SHARED_SKINNING && isWebGPURenderer(gl)) {
+                                        try {
+                                            const undo = attachMmdSkeletonBuffers(gl, rig.mesh);
+                                            if (typeof undo === 'function') hooks.push(undo);
+                                        } catch (e) {
+                                            console.warn(`[npc] ${def.id} 站姿轻档 rig 骨骼缓冲共享失败，沿用默认路径`, e);
+                                        }
+                                    }
+                                    resident.seatRigs?.set(model.mesh, { rig, hooks });
+                                } else L.seatFallbacks++;
+                            } catch (e) {
+                                L.seatFallbacks++;
+                                console.warn(`[npc] ${def.id} 站姿轻档 rig 预处理失败，坐姿回退原 MMD`, e);
+                            }
+                        }
+                    }
                     const end = performance.now();
                     if (L.stats.firstMs < 0) L.stats.firstMs = end - started;
                     L.stats.order.push(def.id);
@@ -1570,6 +1826,13 @@ export function NpcCrowd({
                     L.dirty = true;
                 } catch (e) {
                     if (acquired) {
+                        // 站姿提前建的轻档 rig 若已挂到这个人身上，随失败副本一起归还，不留悬空缓存。
+                        const failedRig = resident?.seatRigs?.get(acquired.mesh);
+                        if (failedRig) {
+                            resident?.seatRigs?.delete(acquired.mesh);
+                            for (const dispose of failedRig.hooks) safelyRelease(dispose);
+                            safelyRelease(() => failedRig.rig.dispose());
+                        }
                         // 卸载后旧 PMX 仍可能晚于新阶段的同名演员返回；只能归还自己持有的副本。
                         if (resident?.models.get(def.id)?.model === acquired) resident.models.delete(def.id);
                         for (const dispose of disposeHooks) safelyRelease(dispose);
@@ -1589,6 +1852,47 @@ export function NpcCrowd({
             }
 
             L.ready = true;
+            /* 站姿全员 ready 后才开始预热：把每个已就位角色的会话缓存 rig 交给控制器，
+             * 由 useFrame 在静止阅读对话/静止帧按轮转顺序每帧至多预热 1 个 bucket。 */
+            if (!sit && L.seatWarm && resident) {
+                const warmTargets: { id: string; rig: SeatLodRig }[] = [];
+                for (const h of L.holders) {
+                    const actor = resident.models.get(h.npcId);
+                    const entry = actor ? resident.seatRigs?.get(actor.model.mesh) : undefined;
+                    if (entry && entry.rig.original === actor!.model.mesh && entry.rig.bucketCount > 0) {
+                        warmTargets.push({ id: h.npcId, rig: entry.rig });
+                    }
+                }
+                L.seatWarm.setTargets(warmTargets);
+                if (warmTargets.length) {
+                    const buckets = warmTargets.reduce((n, t) => n + t.rig.bucketCount, 0);
+                    console.log(`[npc] 坐姿轻档预热队列：${warmTargets.length} 人 / ${buckets} 个材质桶`
+                        + `（仅静止对话/静止帧每帧 ≤1 桶，delivered < 11）`);
+                }
+            }
+            /* 站姿全员 ready 后登记「走近预热」目标：真实 model.mesh + 身高；
+             * 几何只被这一人使用才允许临时替换 groups 引用（共享几何跳过，绝不原地改）。 */
+            if (!sit && L.approach) {
+                const pairs: { holder: NpcHolder; mesh: THREE.SkinnedMesh }[] = [];
+                const geoUse = new Map<THREE.BufferGeometry, number>();
+                for (const h of L.holders) {
+                    const mesh = L.holderMeshes.get(h);
+                    if (!mesh) continue;
+                    pairs.push({ holder: h, mesh });
+                    geoUse.set(mesh.geometry, (geoUse.get(mesh.geometry) ?? 0) + 1);
+                }
+                const targets: NpcApproachTarget[] = pairs.map(({ holder, mesh }) => ({
+                    id: holder.npcId,
+                    mesh,
+                    height: holder.height,
+                    exclusive: geoUse.get(mesh.geometry) === 1,
+                }));
+                L.approach.setTargets(targets);
+                if (targets.length) {
+                    console.log(`[npc] 走近预热队列：${targets.length} 人`
+                        + `（仅站姿 proxy/hidden 且未满模，每帧 ≤1 组零图元，?npcapproach=0 可关）`);
+                }
+            }
             console.log(`[npc] 群像就绪：${L.placed.length}/${defs.length} 个角色，`
                 + `管线 attached = ${Array.isArray(pipeline.attached) ? pipeline.attached.length : '?'}`
                 + `${L.errors.length ? `，失败 ${L.errors.length} 个：${L.errors.join(' | ')}` : ''}`);
@@ -1601,8 +1905,44 @@ export function NpcCrowd({
         // 阶段只释放自己持有的资源，驻留模型和贴图留给 VenueNpcCrowd 统一清理。
         return () => {
             cancelled = true;
+            releaseBrightness?.();
             textureUpload.abort();
+            /* 先还原/清空预热（可能有一帧暂挂在 scene 根上的轻档网格），再拆轻量网格。 */
+            if (L.seatWarm) {
+                safelyRelease(() => L.seatWarm!.clear());
+                L.seatWarm = null;
+            }
+            L.seatWarmCamValid = false;
+            L.seatWarmCamTime = 0;
+            /* 先还原走近预热暂挂的真实网格（父级/矩阵/几何/显隐），再拆模型与 holder。 */
+            if (L.approach) {
+                safelyRelease(() => L.approach!.clear());
+                L.approach = null;
+            }
+            L.approachEntries.length = 0; L.approachFocal = 0;
+            /* 先拆轻量网格并恢复原 MMD 可见性：只释放轻量索引与低变体材质，
+             * 共享的顶点属性、贴图、骨骼属于驻留模型，留给 VenueNpcCrowd 统一清理。 */
+            for (const hooks of L.seatHooks.values()) for (const undo of hooks) safelyRelease(undo);
+            L.seatHooks.clear();
+            for (const rig of L.seats.values()) {
+                /* 站姿提前建、归共享会话所有的 rig：只恢复 full（原 MMD 可见、轻网格
+                 * 隐藏），不在这里 dispose——由 VenueNpcCrowd 的会话清理统一释放一次。
+                 * 本阶段自己建的（没有缓存）照旧释放。 */
+                const ownedBySession = resident?.seatRigs?.get(rig.original)?.rig === rig;
+                if (ownedBySession) safelyRelease(() => rig.setTier('full'));
+                else safelyRelease(() => rig.dispose());
+            }
+            L.seats.clear();
+            L.seatHold.clear();
+            L.seatCamValid = false;
+            L.seatLight = L.seatDraws = L.seatFallbacks = 0;
             for (const holder of L.holders) holder.removeFromParent();
+            safelyRelease(() => L.proxy?.dispose());
+            L.proxy = null;
+            L.lod.clear();
+            L.lodInfo.clear();
+            L.proxyVisible = 0;
+            for (const holder of L.holders) holder.visible = true;
             for (const dispose of L.disposeMeshHooks) safelyRelease(dispose);
             for (const model of L.models) safelyRelease(() => L.pipeline?.detach(model));
             if (!resident) safelyRelease(() => L.pipeline?.dispose());
@@ -1613,6 +1953,7 @@ export function NpcCrowd({
             L.placed.length = L.idle.length = L.tail.length = L.hover.length = L.errors.length = 0;
             L.stats = newStats();
             L.addFix = L.alphaFix = L.loop = 0;
+            L.holderMeshes = new WeakMap<NpcHolder, THREE.SkinnedMesh>();
             L.ready = L.dirty = false;
         };
         /* `sit` / `lay` / `limit` / `scatterOpts` 都是加载期一次性的：改了必须换 `key`。 */
@@ -1632,10 +1973,60 @@ export function NpcCrowd({
      * draw call）或 `?npcn=<N>`（少摆几个）。 */
     useFrame(({ camera }) => {
         const L = live.current;
+        /* 宴会融景总闸：只有坐姿（宴会）实例点亮；驻留材质被复用到站姿时不残留蜂蜜烛光/下部渐暗。 */
+        if (typeof SeatLodMod.setFeastActive === 'function') SeatLodMod.setFeastActive(sit);
+        /* 走近预热：每帧最前先严格恢复上一帧暂挂的真实站姿网格（父级/children 顺序/
+         * 矩阵/几何引用/显隐）。必须在 seatWarm 的 rig.sync() 之前，保证它读到原父级。 */
+        const approach = L.approach;
+        if (approach) approach.restore();
+        L.approachEntries.length = 0;
+        L.approachFocal = 0;
+        /* 站姿阶段「坐姿轻档材质」渐进预热（priority 0，早于 PostFX 的 priority 1 接管渲染）：
+         * 每帧开头先恢复上一帧暂挂的轻档网格（隐藏、还原 drawRange/材质/frustum/矩阵/父级），
+         * 再在静止阅读对话或静止帧把下一个 bucket 零图元挂进主场景。
+         * 跑动/快速转镜帧（门控在 decideSeatWarm 里）与 delivered >= 11（宴会道具预热
+         * 阶段）都跳过；预热器只在站姿 + 全员 ready + 常规共享会话 + 坐姿 LOD 开启时存在。 */
+        const warm = L.seatWarm;
+        if (warm) {
+            const warmNow = performance.now();
+            const warmDt = L.seatWarmCamValid ? Math.max(0, (warmNow - L.seatWarmCamTime) / 1000) : 0;
+            camera.updateWorldMatrix(true, false);
+            _seatCamPos.setFromMatrixPosition(camera.matrixWorld);
+            _seatCamQuat.setFromRotationMatrix(camera.matrixWorld);
+            const warmMove = L.seatWarmCamValid ? _seatCamPos.distanceTo(L.seatWarmCamPos) : 0;
+            const warmTurn = L.seatWarmCamValid ? _seatCamQuat.angleTo(L.seatWarmCamQuat) : 0;
+            L.seatWarmCamPos.copy(_seatCamPos);
+            L.seatWarmCamQuat.copy(_seatCamQuat);
+            L.seatWarmCamTime = warmNow;
+            L.seatWarmCamValid = visibleRef.current;
+            if (!visibleRef.current) {
+                warm.restore();
+            } else {
+                const game = useGameStore2.getState();
+                warm.step({
+                    enabled: NPC_SEAT_WARM,
+                    stand: !sit,
+                    ready: L.ready,
+                    delivered: Array.isArray(game.delivered) ? game.delivered.length : 0,
+                    dialog: game.dialog != null,
+                    dt: warmDt,
+                    move: warmMove,
+                    turn: warmTurn,
+                });
+            }
+        }
         /* `visible` 为假时整群不渲染（`WorldController` 的 `?env=0` 会关掉），
          * 这时候再刷骨骼纯属白烧 —— 直接跳过。注意不能只靠 `<group visible>`：
          * three 只跳过 **draw**，`useFrame` 里这一坨照样每帧跑。 */
-        if (!visibleRef.current || !L.holders.length) return;
+        if (!visibleRef.current) {
+            /* 整群隐藏（`?env=0` 等）时替身挂在 scene 上，必须一并隐藏。 */
+            if (L.proxy && L.proxy.mesh.visible) {
+                L.proxy.mesh.visible = false;
+                L.proxyVisible = 0;
+            }
+            return;
+        }
+        if (!L.holders.length) return;
         // 必须先搬到相机最近副本，再做视锥、骨骼与剔除调度。换副本时刷新原先冻结的矩阵。
         for (const h of L.holders) {
             const { x, z } = h.position;
@@ -1643,9 +2034,129 @@ export function NpcCrowd({
             nearestRegionCenter(camera.position.x, camera.position.z, spot.x, spot.z, h.position);
             if (x !== h.position.x || z !== h.position.z) h.lastUpdate = -Infinity;
         }
+        /* 远端真 LOD：投影像素高 + 距离带滞回 → full / proxy / hidden。
+         * holder.visible 只在 full 档为真；中远档统一由 1 个合并替身 mesh 画，
+         * 极远且投影 < hidePx 的才隐藏（带回差）。焦点 NPC 永远 full（互动/
+         * 对话/任务/近景拍照），`?npclod=0` 整段跳过、退回原行为。 */
+        const targetNpc = NPC_ACTIVITY || NPC_LOD ? priorityNpc() : null;
+        let lodChanged = false;
+        if (NPC_LOD && L.proxy) {
+            const perspective = (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+            let focal = 0;
+            if (perspective) {
+                camera.updateWorldMatrix(true, false);
+                focal = npcFocalPx(camera.projectionMatrix, gl.domElement.height || 1);
+            }
+            L.approachFocal = focal;
+            _lodEye.setFromMatrixPosition(camera.matrixWorld);
+            const members: NpcProxyMember[] = [];
+            for (const h of L.holders) {
+                const dx = h.position.x - _lodEye.x;
+                const dy = h.position.y + h.height * 0.5 - _lodEye.y;
+                const dz = h.position.z - _lodEye.z;
+                const dist = perspective ? Math.hypot(dx, dy, dz) : 0;
+                const px = perspective ? npcLodPx(h.height, dist, focal) : Infinity;
+                const prev = L.lod.get(h.npcId);
+                const tier = resolveNpcLodTier(prev, { px, dist, focus: h.npcId === targetNpc }, npcLodThresholds());
+                if (prev !== tier) { L.lod.set(h.npcId, tier); lodChanged = true; }
+                const full = tier === 'full';
+                if (h.visible !== full) { h.visible = full; lodChanged = true; }
+                const info = L.lodInfo.get(h.npcId);
+                if (info) { info.px = px; info.dist = dist; } else L.lodInfo.set(h.npcId, { px, dist });
+                L.approachEntries.push({ id: h.npcId, tier, dist });
+                members.push({
+                    id: h.npcId, tier, x: h.position.x, y: h.position.y, z: h.position.z,
+                    yaw: h.rotation.y, height: h.height,
+                });
+            }
+            L.proxyVisible = L.proxy.update(members);
+            L.proxy.mesh.visible = L.proxyVisible > 0;
+        }
+        /* 坐姿中景材质 LOD：只对「宴会坐姿 + 当前 full 档」的 rig 做 4~5m 滞回。
+         * 非 full 档（proxy/hidden）不参与，原档位名称与替身场逻辑完全不动；
+         * 焦点（对话/任务/互动）直接恢复原 MMD；stand 阶段根本没有 seats。
+         * 每帧 setTier 同时 sync 局部矩阵/图层，保证原网格被重新摆放也能跟上。 */
+        let seatChanged = false;
+        L.seatLight = 0;
+        L.seatDraws = 0;
+        if (NPC_SEAT_LOD && L.seats.size) {
+            /* 相机帧间位移/转角采样：用真实时间（performance.now），首帧不判速度；
+             * 单次长帧的稳定累计由 stepNpcSeatRestoreGate 的 maxStep 限流，不会误恢复。 */
+            const camNow = performance.now();
+            const camDt = L.seatCamValid ? Math.max(0, (camNow - L.seatCamTime) / 1000) : 0;
+            camera.updateWorldMatrix(true, false);
+            _seatCamPos.setFromMatrixPosition(camera.matrixWorld);
+            _seatCamQuat.setFromRotationMatrix(camera.matrixWorld);
+            const camMove = L.seatCamValid ? _seatCamPos.distanceTo(L.seatCamPos) : 0;
+            const camTurn = L.seatCamValid ? _seatCamQuat.angleTo(L.seatCamQuat) : 0;
+            L.seatCamPos.copy(_seatCamPos);
+            L.seatCamQuat.copy(_seatCamQuat);
+            L.seatCamTime = camNow;
+            L.seatCamValid = true;
+            for (const h of L.holders) {
+                const rig = L.seats.get(h);
+                if (!rig) continue;
+                // 宴会烛光下部渐暗的高度基准：随 holder 落位实时同步（脚底 y / 身高）。
+                rig.setFeastBase(h.position.y, h.height);
+                const full = (L.lod.get(h.npcId) ?? 'full') === 'full';
+                const dist = L.lodInfo.get(h.npcId)?.dist;
+                const focus = h.npcId === targetNpc;
+                const base: NpcSeatMaterialTier = full
+                    ? SeatTierMod.resolveNpcSeatMaterialTier(rig.tier, {
+                        dist: typeof dist === 'number' ? dist : NaN,
+                        focus,
+                        enabled: true,
+                    }, NPC_SEAT_LOD_T)
+                    /* 非 full 档（proxy/hidden）时 holder 整棵隐藏：让轻档保持 armed，
+                     * 返回 full 若已在 4m 内也要先过短稳定门槛，快速扫过不触发首次全材质编译。 */
+                    : 'light';
+                let next: NpcSeatMaterialTier = base;
+                let hold = 0;
+                if (full && base === 'full' && rig.tier === 'light' && !focus
+                    && typeof dist === 'number' && dist <= NPC_SEAT_LOD_T.restoreDist) {
+                    /* 轻档 → 非焦点近景原 MMD：相机停稳/慢速约 0.18s 后才恢复；
+                     * 快速转镜扫过时维持有完整贴图+骨骼的轻档，避免首次全材质编译长停顿。
+                     * 焦点（focus）走上面的 base，不等稳定立即恢复。 */
+                    const gate = SeatTierMod.stepNpcSeatRestoreGate(L.seatHold.get(h) ?? 0, {
+                        near: true, focus, enabled: true,
+                        move: camMove, turn: camTurn, dt: camDt,
+                    }, NPC_SEAT_RESTORE_T);
+                    next = gate.restore ? 'full' : 'light';
+                    hold = gate.hold;
+                }
+                L.seatHold.set(h, hold);
+                if (rig.setTier(next)) seatChanged = true;
+                // 只统计真正在 full 档可见、且正用轻材质渲染的人与它们的 draw 数。
+                if (full && h.visible && rig.tier === 'light') {
+                    L.seatLight++;
+                    L.seatDraws += rig.bucketCount;
+                }
+            }
+        } else {
+            L.seatHold.clear();
+            L.seatCamValid = false;
+        }
+        /* 走近预热门控/选目标视图：看本帧真实的 proxy/hidden 档位与相机中心距。
+         * wants() 只判断「本帧值不值得挂一组」；真正挂载必须等 prepareRender 及其重置之后。 */
+        let approachView: NpcApproachWarmView | null = null;
+        let approachWants = false;
+        if (approach) {
+            const thresholds = npcLodThresholds();
+            approachView = {
+                enabled: NPC_APPROACH,
+                stand: !sit,
+                ready: L.ready,
+                lod: NPC_LOD,
+                focalPx: L.approachFocal,
+                backPx: thresholds.backPx,
+                backDist: thresholds.backDist,
+                entries: L.approachEntries,
+            };
+            approachWants = approach.wants(approachView);
+        }
         if (NPC_ACTIVITY) {
-            updateNpcActivity(L.holders, camera, gl.domElement.height, uTime.value, priorityNpc());
-            if (!L.dirty && !L.holders.some(h => h.active)) return;
+            updateNpcActivity(L.holders, camera, gl.domElement.height, uTime.value, targetNpc);
+            if (!L.dirty && !lodChanged && !seatChanged && !L.holders.some(h => h.active) && !approachWants) return;
         }
         /* 站立待机微动：先写骨、再 `skeleton.update()`、最后 `prepareRender`。
          * 顺序不能反 —— `prepareRender` 之后紧接着就是渲染，中间再没有刷
@@ -1675,9 +2186,60 @@ export function NpcCrowd({
             const w = t * (Math.PI * 2 / PAIMON_BOB_PERIOD);
             for (const hv of L.hover) if (hv.holder.active) hv.holder.position.y = hv.baseY + Math.sin(w) * hv.amp;
         }
-        if (L.pipeline) L.pipeline.prepareRender(scene);
+        if (L.pipeline) {
+            L.pipeline.prepareRender(scene);
+            // prepareRender 每帧会把 depthWrite 重置回默认值，必须在它之后重新关掉背衣的深度写入。
+            for (const h of L.holders) applyCharacterRenderLayers(h as any);
+            /* 后排描边裁剪：three-mmd 的 prepareRender 每帧会把所有描边壳 visible 重置为
+             * runtimeVisible（`@yohawing/three-mmd-loader/dist/webgpu/pipeline.js` 的
+             * syncOutlineMaterialState），所以必须在它之后重新压下去。仅坐姿 + LOD 开启 +
+             * 描边开启 + 有替身场且未显式 ?npcoutline=1 时，对 >4.6 m 的非焦点 holder 关闭
+             * 描边壳；已关闭的要回到 <4.0 m 才恢复（4.0~4.6 m 滞回保持上档），焦点始终保留。
+             * 恢复按 runtimeVisible / 原状态，不强开原本隐藏的描边。 */
+            const outlineCull = sit && NPC_LOD && NPC_OUTLINE && !!L.proxy && !NPC_OUTLINE_FORCED;
+            for (const h of L.holders) {
+                let entry = OUTLINE_SHELLS.get(h);
+                if (!entry) {
+                    if (!outlineCull || typeof (h as any).traverse !== 'function') continue;
+                    const mats: OutlineShell[] = [];
+                    h.traverse((o: any) => {
+                        const list = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+                        for (const m of list) {
+                            const meta = m?.userData?.mmdTslOutlineMaterial;
+                            if (meta) mats.push({ material: m, meta, base: m.visible !== false });
+                        }
+                    });
+                    entry = { mats, hidden: false };
+                    OUTLINE_SHELLS.set(h, entry);
+                }
+                const dist = L.lodInfo.get(h.npcId)?.dist;
+                const hide = outlineCull && h.npcId !== targetNpc && typeof dist === 'number'
+                    && (entry.hidden ? dist >= 4.0 : dist > 4.6);
+                if (hide) {
+                    entry.hidden = true;
+                    for (const m of entry.mats) m.material.visible = false;
+                } else if (entry.hidden) {
+                    entry.hidden = false;
+                    for (const m of entry.mats) {
+                        m.material.visible = typeof m.meta.runtimeVisible === 'boolean'
+                            ? m.meta.runtimeVisible : m.base;
+                    }
+                }
+            }
+            /* prepareRender 及其重置之后、PostFX 主 pass 之前：每帧至多挂出一组零图元
+             * 真实站姿材质预热（只换 geometry.groups 引用与 drawRange，不碰原材质）。 */
+            if (approach && approachView) approach.step(approachView);
+        }
         L.dirty = false;
     }, 0);
+
+/** 显式 `?npcoutline=1` 时保留全部描边，不做后排描边裁剪。 */
+const NPC_OUTLINE_FORCED = QNUM('npcoutline', 0)! > 0;
+
+/** 后排描边壳缓存：每个 holder 只 traverse 一次，只收带 `userData.mmdTslOutlineMaterial`
+ *  的描边材质（单个或数组）。`hidden` 记录当前是否被后排裁剪压着（4.0~4.6 m 滞回用）。 */
+type OutlineShell = { material: THREE.Material; meta: { runtimeVisible?: boolean }; base: boolean };
+const OUTLINE_SHELLS = new WeakMap<NpcHolder, { mats: OutlineShell[]; hidden: boolean }>();
 
     /* 探针：给无头脚本读数（`window.__npc.list()`）
      *
@@ -1697,6 +2259,28 @@ export function NpcCrowd({
                 enabled: NPC_PERF, tier: qualityProfile.tier, sit,
                 active: live.current.holders.filter(h => h.active).map(h => h.npcId),
                 pooled: textureSession?.models.size ?? 0,
+                lod: NPC_LOD, proxyVisible: live.current.proxyVisible,
+                /* 站姿阶段坐姿轻档预热的 QA 计数（?npcseatwarm=0 或条件不满足时 enabled=false） */
+                seatWarm: (() => {
+                    const warm = live.current.seatWarm;
+                    if (warm && typeof warm.counters === 'function') return warm.counters();
+                    return {
+                        enabled: false, flag: NPC_SEAT_WARM, rigs: 0, buckets: 0, warmed: 0, frames: 0,
+                        restores: 0, failures: 0, skipped: 0, active: false, lastId: null, lastBucket: -1,
+                        reason: 'off' as const,
+                    };
+                })(),
+                /* 站姿走近 proxy/hidden 角色的真实材质预热 QA 计数（?npcapproach=0 时 enabled=false） */
+                approach: (() => {
+                    const warm = live.current.approach;
+                    if (warm && typeof warm.counters === 'function') return warm.counters();
+                    return {
+                        enabled: false, flag: NPC_APPROACH, ready: false, targets: 0, groups: 0,
+                        warmed: 0, frames: 0, restores: 0, failures: 0, skipped: 0, active: false,
+                        lastId: null, lastGroup: -1, lastMaterialIndex: -1, reason: 'off' as const,
+                        full: 0, done: 0,
+                    };
+                })(),
             }),
             count: () => live.current.placed.length,
             list: () => live.current.placed,
@@ -1707,6 +2291,62 @@ export function NpcCrowd({
             /* 材质修正的证据：`?npcadd=0` / `?npcalpha=0` 时这两个数会掉下来，
              * 可以直接用来二分「头发不对」到底是加算层还是 alphaTest。 */
             matfix: () => ({ add: live.current.addFix, alpha: live.current.alphaFix }),
+            /* 远端 LOD 读数：每个 NPC 当前档位 / 投影 px / 距离，以及替身场可见数与阈值。
+             * 判据：14 人无错位时 `items.length === 14`；近景 tier 全为 full 且
+             * proxyVisible=0；拉远后 tier=proxy、proxyVisible=人数、full 档 holder.visible=false；
+             * 极远（>hideDist 且 px<hidePx）才进入 hidden。`?npclod=0` 时 enabled=false、
+             * 所有 holder 维持 visible=true。 */
+            lod: () => {
+                const L = live.current;
+                const tiers: Record<NpcLodTier, number> = { full: 0, proxy: 0, hidden: 0 };
+                const seatTiers: Record<NpcSeatMaterialTier, number> = { full: 0, light: 0 };
+                let seatBuckets = 0, seatSourceGroups = 0;
+                const items = L.holders.map((h) => {
+                    const tier: NpcLodTier = L.lod.get(h.npcId) ?? 'full';
+                    tiers[tier]++;
+                    const info = L.lodInfo.get(h.npcId);
+                    const rig = L.seats.get(h);
+                    const seatTier: NpcSeatMaterialTier = rig?.tier ?? 'full';
+                    if (h.visible) seatTiers[seatTier]++;
+                    if (rig) { seatBuckets += rig.bucketCount; seatSourceGroups += rig.sourceGroups; }
+                    return {
+                        id: h.npcId, tier, visible: h.visible,
+                        px: info ? +info.px.toFixed(2) : null,
+                        dist: info ? +info.dist.toFixed(2) : null,
+                        seatTier,
+                        seatBuckets: rig?.bucketCount ?? 0,
+                        seatSourceGroups: rig?.sourceGroups ?? 0,
+                        seatHold: +(L.seatHold.get(h) ?? 0).toFixed(3),
+                    };
+                });
+                return {
+                    enabled: NPC_LOD,
+                    thresholds: { ...npcLodThresholds() },
+                    proxyVisible: L.proxyVisible,
+                    proxySlots: L.proxy?.slots.map(s => s.id) ?? [],
+                    proxyVertexCount: L.proxy?.vertexCount ?? 0,
+                    tiers, items,
+                    /* 坐姿中景材质 LOD 验收计数：light=正在用轻材质的可见 full 档人数，
+                     * draws=它们合计的轻量 draw（= bucket 数），fallbacks=预处理失败回退数。 */
+                    seatLod: {
+                        enabled: NPC_SEAT_LOD && sit,
+                        restoreDist: NPC_SEAT_LOD_T.restoreDist,
+                        lightDist: NPC_SEAT_LOD_T.lightDist,
+                        restoreHold: NPC_SEAT_RESTORE_T.hold,
+                        rigs: L.seats.size,
+                        light: L.seatLight,
+                        draws: L.seatDraws,
+                        buckets: seatBuckets,
+                        sourceGroups: seatSourceGroups,
+                        fallbacks: L.seatFallbacks,
+                        tiers: seatTiers,
+                        items: items.map((it) => ({
+                            id: it.id, seatTier: it.seatTier, seatBuckets: it.seatBuckets,
+                            seatSourceGroups: it.seatSourceGroups, tier: it.tier, visible: it.visible,
+                        })),
+                    },
+                };
+            },
             /* 派蒙悬浮的数值证据（`?paimonhover=0` 时长度为 0）：
              * `baseY` 已含悬浮量，`y` 是**当前帧**的实际高度（含正弦浮动）。 */
             hover: () => live.current.hover.map((h) => ({

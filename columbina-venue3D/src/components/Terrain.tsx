@@ -19,6 +19,7 @@ import {
     length,
     dot,
     clamp,
+    oneMinus,
     texture,
     mx_noise_float,
     sin,
@@ -58,6 +59,8 @@ import {
     moonShadeWeightNode,
     craterFloorWeightNode,
     craterBlueWeightNode,
+    regionWeightNode,
+    hexToVec3,
 } from '../core/shaders/worldHeight'
 import { CF_OUT, CRATERS, REGION_BY_ID, CRATER_GRAIN_ON, LAKE_ON, worldHeightCPU } from '../core/worldRegions'
 import { tdiff, tdiffZ } from '../core/worldWrap'
@@ -78,8 +81,16 @@ import {
     GROUND_ROUGH_ENABLED,
     type GroundPBR,
 } from './ground/groundMaterial'
+import { stationBedDepthNode } from './ground/stationBed'
 import { getTerrainNormal } from '../core/shaders/terrainHelpers'
-import { uTerrainColor, uVacuumNight, uSunDir, uSkyHorizon } from '../core/shaders/uniforms'
+import { uTerrainColor, uVacuumNight, uSunDir, uSkyHorizon, uSkyBlend } from '../core/shaders/uniforms'
+import {
+    characterContactFactor,
+    syncCharacterContactUniform,
+    VENUE_NIGHT_SOFT_ROSE,
+    VENUE_NIGHT_SOIL_MIX,
+} from '../core/shaders/characterContact'
+import { useGameStore } from '../core/store/gameStore'
 /* t3: GROUND_FOG_COLOR is the groundFog paint color (GCOLOR), written every frame
    by WorldController from dayness. Venue/forest beyond 40 m is already painted
    with it, so fading the far floor toward it lets the fog take over seamlessly. */
@@ -306,6 +317,11 @@ export function Terrain({
     
     const meshRef = useRef<THREE.Mesh>(null)
     const moonTextures = useMemo(() => tslUniform(1).setName('terrainMoonTextures'), [])
+    const characterRef = useGameStore((s) => s.characterRef)
+    // 接触阴影：每帧把角色世界位置与影强写入共享 uniform（地形/草共用同一份）。
+    useFrame(() => {
+        syncCharacterContactUniform(characterRef?.current ?? null)
+    })
 
     /* ═══ 第十轮 t6（用户：「边缘的草叶太稀疏，露地板了，用草叶盖住」）═══════════
      *
@@ -414,7 +430,7 @@ export function Terrain({
         const session = slots.begin()
         loadMoonRegolith(gl).then(session.dust).catch(err => console.warn('[terrain] 月壤退回程序化颗粒', err))
         if (MC_ON) loadMoonMeteor(gl).then(session.meteor).catch(err => console.warn('[terrain] 小坑纹理缺失', err))
-        const floor = MEADOW_ON ? new THREE.TextureLoader().load('/rail/meadow-floor.png', (tex: THREE.Texture) => {
+        const floor = MEADOW_ON ? new THREE.TextureLoader().load('/art/moonmoss.png', (tex: THREE.Texture) => {
             tex.colorSpace = THREE.SRGBColorSpace
             session.floor(tex)
         }, undefined, (err: unknown) => console.warn('[terrain] 月夜草地退回蓝底', err)) : null
@@ -768,7 +784,29 @@ export function Terrain({
                 })
                 if (GP >= 0) base.assign(mix(base, vec3(float(GP)), float(0.35)))
             }
-            const rgb = base.mul(grain).mul(rock)
+            const rgb = base.mul(grain).mul(rock).toVar()
+            const wMoon = moonShadeWeightNode(worldXZ)
+            /* ★ 手绘月夜地貌：红色裸土/草坡在低频起伏里轻轻向暖赭红/玫瑰红偏移，
+               绿色草甸保持青翠；月面与月坑蓝地不参与（landW 门控）。
+               只乘反照率颜色，不碰高度、法线、雾与区域红绿边界。 */
+            const soilPatch = sin(worldXZ.x.mul(0.31).add(sin(worldXZ.y.mul(0.23)).mul(1.4)))
+                .mul(sin(worldXZ.y.mul(0.27).add(worldXZ.x.mul(0.11))))
+            const patch01 = soilPatch.mul(0.5).add(0.5)
+            const redW = smoothstep(float(0.02), float(0.10), rgb.r.sub(rgb.g))
+            const greenW = smoothstep(float(0.0), float(0.06), rgb.g.sub(rgb.r))
+            const landW = oneMinus(wMoon).mul(oneMinus(craterBlueWeightNode(worldXZ)))
+            const soilGrade = mix(vec3(1.0), mix(vec3(1.0), vec3(1.06, 0.90, 0.86), patch01), redW)
+                .mul(mix(vec3(1.0), mix(vec3(1.0), vec3(0.86, 1.05, 1.10), patch01), greenW))
+                .mul(float(1.0).add(soilPatch.mul(0.06)))
+            rgb.assign(rgb.mul(mix(vec3(1.0), soilGrade, landW)))
+            /* 夜间只在会场区域把裸土收一点柔玫瑰调（保留大面积暖赭红/朱红，不洗成灰紫白）；
+               其他区域 / 昼色 / 月球真空夜不受影响（权重只含会场区域 × 夜空）。 */
+            const venueNightSoil = regionWeightNode(worldPos.xz, REGION_BY_ID.venue)
+                .mul(oneMinus(uSkyBlend))
+                .mul(float(VENUE_NIGHT_SOIL_MIX * 0.32))
+            rgb.assign(mix(rgb, hexToVec3(VENUE_NIGHT_SOFT_ROSE), venueNightSoil))
+            // 解析接触阴影乘子（脚下软椭圆 + 背月淡投影）；湖面不走本材质。
+            const contactShadow = characterContactFactor(worldPos.xz, uSunDir)
             /* ★★ 真空夜（月球区的夜）：星光 + 地球反照下的配色。
                两条真实的物理/生理效应缺一不可：
                  ① 星光照度 0.002 lux vs 日光 1e5 lux ⇒ **强度**已由灯那边压掉
@@ -780,7 +818,6 @@ export function Terrain({
                ⇒ 只有月球那一片变色，远处的会场/浅海不受影响。 */
             const lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722))
             const nightRGB = vec3(lum).mul(vec3(0.55, 0.80, 1.35))
-            const wMoon = moonShadeWeightNode(worldXZ)
             const nightW = uVacuumNight.mul(wMoon)
             /* ★★★ 月球 Lommel-Seeliger（推导见文件上方 `MOON_LS_ON` 那段）。
                放的位置很关键：**在夜色混完之后**。
@@ -911,7 +948,7 @@ export function Terrain({
                 const warmT = mix(gfadeTarget2, c.mul(float(GROUND_FADE_WARM_GAIN)), gfadeWarm)
                 return mix(c, warmT, gfade)
             }
-            if (!MOON_LS_ON) return vec4(withGfade(shadedP), float(1.0))
+            if (!MOON_LS_ON) return vec4(withGfade(shadedP).mul(contactShadow), float(1.0))
             const lunarLight = () => {
                 const Lv = cameraViewMatrix.transformDirection(uSunDir).normalize()
                 const Vv = cameraViewMatrix.transformDirection(cameraPosition.sub(worldPos)).normalize()
@@ -934,7 +971,7 @@ export function Terrain({
             if (SKIP_ZERO_TERRAIN_LAYERS) {
                 If(wMoon.notEqual(0), () => { lit.assign(lunarLight()) })
             }
-            return vec4(withGfade(lit), float(1.0))
+            return vec4(withGfade(lit).mul(contactShadow), float(1.0))
         })()
 
         /* 顶点阶段：位移 + 法线一起算。法线复用中心高度，只另采样两个邻点，
@@ -943,10 +980,14 @@ export function Terrain({
             const localPos = positionLocal
             const worldPos = modelWorldMatrix.mul(vec4(localPos, float(1.0))).xyz
             const h = terrainHeight(worldPos.xz).toConst()
+            /* 站台铺装内只压渲染地形：GPU 地表比 CPU 地面高 0.077~0.13 m，会在候车
+               地砖处顶穿铺装。下沉严格限于 stops[].paving 矩形内部（边缘平滑归零），
+               不碰逻辑高度、碰撞、草与坐标；无采样、无新 uniform。见 ground/stationBed.ts。 */
+            const bed = stationBedDepthNode(worldPos.xz)
             /* 世界坐标法线 → 观察空间。`normalNode` 这一路（`setupNormal()`）要的就是观察空间法线，
                与 three 自己那句 `normalView.transformDirection(cameraViewMatrix)` 是同一个变换。 */
             vNormal.assign(terrainNormal(worldPos.xz, h).transformDirection(cameraViewMatrix))
-            const displacedPos = vec3(localPos.x, localPos.y, localPos.z.add(h))
+            const displacedPos = vec3(localPos.x, localPos.y, localPos.z.add(h).sub(bed))
             return vec4(displacedPos, float(1.0))
         })()
 

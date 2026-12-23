@@ -65,8 +65,10 @@ import { LAKE_ON, worldHeightCPU } from '../../core/worldRegions';
  *    · `skyCol × 0.35` 是**平铺整片**的加法 ⇒ 0.35→0.06；
  *    · `amb 0.020/0.035/0.070` 在夜里也是平铺加法 ⇒ 砍到 1/3 且更偏蓝；
  *    · `glint × 5.0` 按 180 次幂扫过整片水 ⇒ 2.4。 */
-const C_DEEP = new THREE.Color('#04275f');
+const C_DEEP = new THREE.Color('#072d6c');
 const C_SHALLOW = new THREE.Color('#0a3568');
+/** 浅岸青绿（少量）：只在最浅一段（depthT≈0）混入；深水仍是宝蓝。 */
+const C_SHALLOW_TEAL = new THREE.Color('#0d5a5c');
 const C_FOAM = new THREE.Color('#cfe6f2');
 /** 掠射高光的**月光色**：偏冷，但 2026-10-22 起从浅青 `#7fa6c8` 改成深蓝 `#24486e`。
  *  ⚠️ 不用 `uSkyHorizon`（#0d1522）做乘子：它太暗，乘出来只有 0.02 的增量，
@@ -76,7 +78,7 @@ const C_SHEEN = new THREE.Color('#24486e');
 /** 不透明度：浅滩更透（能看到槽底）、深处更实（藏住槽底的暗色）。
  *  2026-10-22：整体上移（0.66/0.93 → 0.80/0.97）—— 原来水深 0.3 m 的槽底透上来，
  *  和 `C_FOAM` 的加法叠成乳白。不透明度越高，「深蓝底色」越压得住底下的亮地形。 */
-const OP_MIN = 0.80;
+const OP_MIN = 0.77;
 const OP_MAX = 0.97;
 
 /** ★ 无头调参用的开关（决定「水面读起来像不像水」）：
@@ -628,13 +630,23 @@ export function buildMaterial(): THREE.MeshBasicNodeMaterial {
     const foamA = foamShape.mul(float(FOAM_STRENGTH));
 
     /* ── ⑤ 合成 ───────────────────────────────────────────────────────────── */
-    const nightBody = mix(
+    /* 浅岸青绿：只看真实水深权重 depthT —— 最浅一段（8 式里 0~0.30）向青绿偏一点，
+       33 m 以后迅速回到原浅蓝，深水维持宝蓝。不透明度在浅岸收一档（OP_MIN），
+       让水下槽底与青绿渐变透出来；深水/泡沫/涟漪权重原样保留。 */
+    const shallowEdge = float(1.0).sub(smoothstep(float(0.0), float(0.30), depthT));
+    const nightShallow = mix(
         vec3(C_SHALLOW.r, C_SHALLOW.g, C_SHALLOW.b),
-        vec3(C_DEEP.r, C_DEEP.g, C_DEEP.b),
-        depthT,
+        vec3(C_SHALLOW_TEAL.r, C_SHALLOW_TEAL.g, C_SHALLOW_TEAL.b),
+        shallowEdge.mul(float(0.55)),
     );
+    const dayShallow = mix(
+        vec3(0.022, 0.218, 0.34),
+        vec3(0.030, 0.292, 0.296),
+        shallowEdge.mul(float(0.45)),
+    );
+    const nightBody = mix(nightShallow, vec3(C_DEEP.r, C_DEEP.g, C_DEEP.b), depthT);
     // 月区 uStarIntensity 即使白天也可为 1，昼夜权重必须读实际太阳高度驱动的 uSkyBlend。
-    const dayBody = mix(vec3(0.022, 0.218, 0.34), vec3(0.006, 0.081, 0.196), depthT);
+    const dayBody = mix(dayShallow, vec3(0.007, 0.088, 0.232), depthT);
     const body = mix(nightBody, dayBody, uSkyBlend);
     /* 环境光下限：夜里也要能看出「这是液体」。
        2026-10-22：整体乘 1/3 并更偏蓝 —— 这一项是**平铺整片**的加法，
@@ -645,11 +657,26 @@ export function buildMaterial(): THREE.MeshBasicNodeMaterial {
     const amb = vec3(0.013, 0.028, 0.066)
         .mul(float(0.35).add(uSkyBlend.mul(0.65)));
 
+    /* 风动碎银：复用已有五层法线扰动 + 时间/风向门（不新增纹理采样，低档同样两/三/四层）；
+       只落在浅岸（shallowEdge）且被 mask 门控，深水与水面外保持原样。 */
+    const windPhase = dot(sampleXZ, vec2(0.83, 0.56)).mul(float(0.95)).sub(t.mul(float(1.55)));
+    const windGate = sin(windPhase).mul(float(0.5)).add(float(0.5));
+    const windCross = sin(dot(sampleXZ, vec2(-0.61, 0.79)).mul(float(2.3)).add(t.mul(float(2.05))))
+        .mul(float(0.5)).add(float(0.5));
+    const fleckSlope = abs(tiltAll.x).add(abs(tiltAll.z));
+    const flecks = smoothstep(float(0.20), float(0.46), fleckSlope)
+        .mul(smoothstep(float(0.48), float(0.92), windGate))
+        .mul(float(0.55).add(windCross.mul(float(0.45))))
+        .mul(shallowEdge)
+        .mul(mask);
+    const silver = vec3(0.62, 0.78, 0.86).mul(flecks.mul(float(0.42)));
+
     const water = body.mul(0.92)
         .add(amb)
         .add(sheen.mul(fres.mul(float(SKY_REFL))))
         .add(skyCol.mul(float(0.06)))
         .add(glint)
+        .add(silver)
         /* ★ t15：方向性环境反射（波浪结构的唯一来源，见 ②c 注释）。 */
         .add(reflTerm)
         /* ⚠️ 2026-10-22（t17，修 t16 的 F1）：0.62 → 0.92。外缘 `mask→0`，泡沫没有水色垫底，

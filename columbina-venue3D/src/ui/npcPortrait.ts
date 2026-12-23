@@ -2,8 +2,8 @@
  * 程序化 NPC 头像 —— **简笔画 / 涂鸦风**（用户原话：「信纸上带有邀请的对应NPC头像，
  * 简笔画或者涂鸦就行，可以自己画也可以交给制图AI」）。
  *
- * ── 为什么是「现画」而不是「贴 15 张 PNG」────────────────────────────
- * ① 走 AI 出图要多 15 张资源 + 一次网络/磁盘加载，而信纸是**逐行实时弹出来**的，
+ * ── 为什么是「现画」而不是「贴 14 张 PNG」────────────────────────────
+ * ① 走 AI 出图要多 14 张资源 + 一次网络/磁盘加载，而信纸是**逐行实时弹出来**的，
  *    头像晚到半秒就会先看到空位再"跳"出来一张脸，很廉价。
  * ② 这个项目的自我要求是「没有一张草贴图」（见 LoadingScreen 的文案），
  *    头像用 canvas 现场画气质才对得上。零资源、零网络、零加载态。
@@ -14,7 +14,7 @@
  * 发际线在跳。所以所有抖动都走**以 npcId 为种子**的 PCG 整数混合
  * （与 `core/venueRing.ts` 的 `hash01` 同一套思路：不用 `sin` 那种在大索引上会退化的写法）。
  *
- * ── 怎么保证 15 个角色「一眼能分开」──────────────────────────────────
+ * ── 怎么保证 14 个角色「一眼能分开」──────────────────────────────────
  * 64px 的头像上真正能被认出来的只有三样东西，按权重排：
  *   ① **剪影**（礼帽 / 猫耳 / 兜帽 / 潜水盔 / 双马尾 / 头巾）—— 最大信号，所以配件画得比脸还大；
  *   ② **色块**（发色）—— 橙色双马尾 vs 黑红短发 vs 白蓝长发，隔 5 米也能分；
@@ -28,7 +28,7 @@
 
 /** 发色/配件等「每个角色不一样」的全部参数。改这里就能改长相。 */
 interface NpcFeature {
-    /** 纸底（极淡，避免 15 张纯白糊成一片） */
+    /** 纸底（极淡，避免 14 张纯白糊成一片） */
     bg: string;
     /** 主发色 */
     hair: string;
@@ -39,7 +39,7 @@ interface NpcFeature {
     /** 发型 —— 决定**后层**轮廓（剪影的主要来源之一） */
     style: 'curly' | 'long' | 'short' | 'twin' | 'bun' | 'hood' | 'helmet' | 'braid' | 'wisp';
     /** 眼睛画法 —— 近看的性格 */
-    eyes: 'star' | 'dot' | 'arc' | 'sleepy' | 'slit' | 'big' | 'cool' | 'doll' | 'droop';
+    eyes: 'star' | 'dot' | 'arc' | 'sleepy' | 'big' | 'cool' | 'doll' | 'droop';
     /** 嘴 */
     mouth: 'smile' | 'grin' | 'flat' | 'small' | 'pout' | 'open';
     /** 配件（可叠多个，按数组顺序画） */
@@ -49,9 +49,9 @@ interface NpcFeature {
 }
 
 /**
- * 15 个角色的特征表 —— 顺序与 `copy.ts` 的 `NPCS` 无关，查表按 id。
+ * 14 个角色的特征表 —— 顺序与 `copy.ts` 的 `NPCS` 无关，查表按 id。
  * ⚠️ 只认 id，不认数组下标：`copy.ts` 里 NPC 顺序随时可能调整，
- *    用下标索引会静默地把派蒙画成那维莱特。
+ *    用下标索引会静默地把派蒙画成别的角色。
  */
 const FEATURES: Record<string, NpcFeature> = {
     /* 芙宁娜：浅蓝白卷发 + 礼帽 + 星眼，得意 */
@@ -73,11 +73,6 @@ const FEATURES: Record<string, NpcFeature> = {
     lynette: {
         bg: '#f0eef4', hair: '#cdb0dd', hair2: '#a98cc4', skin: '#f6e2d4',
         style: 'short', eyes: 'sleepy', mouth: 'flat', acc: ['catEars', 'ribbon'], tilt: 4,
-    },
-    /* 那维莱特：长直白蓝发 + 竖瞳 + 额饰，冷淡 */
-    neuvillette: {
-        bg: '#eaf0f5', hair: '#e4ecf3', hair2: '#b7c8da', skin: '#f4e0d3',
-        style: 'long', eyes: 'slit', mouth: 'flat', acc: ['gem', 'cravat'], tilt: 0,
     },
     /* 奈芙尔：沙漠风头巾 + 耳饰，精明 */
     naifuer: {
@@ -408,16 +403,6 @@ function drawEyes(ctx: CanvasRenderingContext2D, f: NpcFeature, rnd: () => numbe
                 dot(ctx, x + 2.6, Y + 4, 1.4, '#ffffff');
                 break;
             }
-            case 'slit': {
-                ctx.beginPath();
-                ctx.ellipse(x, Y, 7, 5.4, 0, 0, Math.PI * 2);
-                ctx.fillStyle = '#d8c8b4'; ctx.fill(); ctx.stroke();
-                /* 竖瞳：龙类的唯一识别点 */
-                ctx.beginPath();
-                ctx.ellipse(x, Y, 1.7, 5, 0, 0, Math.PI * 2);
-                ctx.fillStyle = INK; ctx.fill();
-                break;
-            }
             case 'sleepy': {
                 /* 死鱼眼：上眼睑压平，下眼睑一道弧 */
                 curve(ctx, x - 7, Y - 1, x, Y - 5.5, x + 7, Y - 1, rnd, 0.6);
@@ -598,18 +583,6 @@ function drawAcc(ctx: CanvasRenderingContext2D, f: NpcFeature, rnd: () => number
                 ctx.moveTo(96, 34);
                 ctx.quadraticCurveTo(116, 18, 118, 44);
                 ctx.quadraticCurveTo(104, 50, 96, 34);
-                ctx.closePath();
-                ctx.fill(); ctx.stroke();
-                break;
-            }
-            case 'gem': {
-                /* 额饰：菱形宝石 */
-                ctx.fillStyle = '#9fd8e8';
-                ctx.beginPath();
-                ctx.moveTo(64, 36);
-                ctx.lineTo(71, 45);
-                ctx.lineTo(64, 54);
-                ctx.lineTo(57, 45);
                 ctx.closePath();
                 ctx.fill(); ctx.stroke();
                 break;

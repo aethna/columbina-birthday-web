@@ -67,7 +67,7 @@ export function treePrototype(form:string,tier:Tier='high') {
     const {keep,scale}=foliage[tier];
     const leaf=form==='f_weeping'?2:(form==='f_tall'||form==='tallLean'||form==='f_umbrella'?1:0);
     const position:number[]=[], normal:number[]=[], uv:number[]=[], color:number[]=[], index:number[]=[];
-    // 断面沿高度逐级收细；每个分枝的起点就在主干折点上。
+    // 管状断面沿折点逐级收细；主干与侧枝共用同一套断面，低档只裁叶簇不裁枝干。
     function stem(nodes:Point[],radii:number[],sides:number){
         let prev=-1;
         for(let j=0;j<nodes.length;j++){
@@ -90,45 +90,73 @@ export function treePrototype(form:string,tier:Tier='high') {
     function spray([x,y,z]:Point,r:number,shade:number,retain=true){
         // 各档消耗相同的随机序列；抽掉叶簇不会改变下一根树枝的朝向和长度。
         r*=scale;
-        const angle=rand()*Math.PI, depth=r*p.depth;
+        // 每簇的朝向、纵向拉长与三个面的倾角都独立抽取，避免同一棵树里出现规则重复的菱形牌。
+        const angle=rand()*Math.PI*2, depth=r*p.depth*(.86+rand()*.30);
         for(let j=0;j<3;j++){
-            const turn=angle+j*1.49, dx=Math.cos(turn),dz=Math.sin(turn);
-            const tilt=j===2 ? 1.28 : .26+rand()*.35;
+            const top=j===2;
+            const turn=angle+j*2.09+(top?0:(rand()-.5)*.7), dx=Math.cos(turn),dz=Math.sin(turn);
+            const tilt=top ? 1.21+rand()*.14 : .24+rand()*.34;
             if(!retain)continue;
             const start=position.length/3;
             for(const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
-                const h=v*(j===2?r:depth)*Math.cos(tilt), w=v*r*Math.sin(tilt);
+                const h=v*(top?r:depth)*Math.cos(tilt), w=v*r*Math.sin(tilt);
                 position.push(x+u*r*dx-w*dz,y+h,z+u*r*dz+w*dx);
                 normal.push(.46*(u*dx-v*dz),.84+.25*v,.46*(u*dz+v*dx));
                 uv.push((leaf+.5+u*.5)/3,.5+v*.5);
-                const l=shade*(1+v*(j===2?.10:.39));
+                const l=shade*(1+v*(top?.10:.39));
                 color.push(l*(1+.14*v),l,l*(1-.08*v));
             }
             index.push(start,start+2,start+1,start,start+3,start+2);
         }
     }
-    const joint:Point=[p.lean*.36,p.fork,.018], crown:Point=[p.lean,.98-p.tuft*p.depth*.77,0];
-    stem([[0,-.04,0],[-.009,p.fork*.53,0],joint,crown],[.022,.016,.014,.004],6);
+    // 冠高由树形决定；主干取五个折点，根部外扩、下段先偏出、上段回弯到冠心，不再是一根直杆。
+    const topY=.98-p.tuft*p.depth*.77;
+    const sway=(.028+rand()*.024)*(p.depth<.7?1.25:1);
+    const trunk:Point[]=[
+        [0,-.04,0],
+        [p.lean*.14+sway*.68,topY*.24,-sway*.34],
+        [p.lean*.38-sway*.56,topY*.50,sway*.52],
+        [p.lean*.72+sway*.48,topY*.76,-sway*.42],
+        [p.lean,topY,0],
+    ];
+    stem(trunk,[.034,.026,.018,.011,.0045],6);
+    // 在主干中心线上按高度取挂点，让侧枝从不同高度长出，而不是集中成一个 Y 形分叉。
+    function onTrunk(y:number):Point {
+        let i=1;
+        while(i<trunk.length-1 && trunk[i][1]<y)i++;
+        const a=trunk[i-1], b=trunk[i], f=Math.max(0,Math.min(1,(y-a[1])/((b[1]-a[1])||1)));
+        return [a[0]+(b[0]-a[0])*f,y,a[2]+(b[2]-a[2])*f];
+    }
     // 不按单张裁：完整三个斜面一起保留，优先外沿主枝与树顶，最后才补内部交叠。
     const tufts=p.count*2+Math.ceil(p.count/2)+2;
     const target=Math.round(tufts*keep);
     const tips=Math.min(p.count,target-1);
     for(let i=0;i<p.count;i++){
-        const a=i*2.4+rand()*.45,dx=Math.cos(a),dz=Math.sin(a);
-        const reach=p.reach*(.74+rand()*.39),t=i/(p.count-1);
-        const tip:Point=[p.lean+reach*dx,crown[1]-.055-p.rise*(1-t)+.046*(rand()-.5),reach*dz];
-        const elbow:Point=[joint[0]+reach*(.59*dx+.15*dz),p.fork+(tip[1]-p.fork)*(.31+.25*t),reach*(.48*dz-.15*dx)];
-        const side:Point=[tip[0]-.17*reach*dx+.38*reach*dz,tip[1]+.047,tip[2]-.17*reach*dz-.38*reach*dx];
-        stem([joint,elbow,tip],[.010,.006,.002],4);
-        stem([elbow,side],[.006,.002],3);
-        const r=p.tuft*(.91+rand()*.21);
+        // 枝序仍按黄金角绕干，但挂点高度、枝长和弯曲方向各自带扰动。
+        const t=Math.max(0,Math.min(1,(i+.35+(rand()-.5)*.7)/p.count));
+        const a=i*2.39996+rand()*.75, dx=Math.cos(a), dz=Math.sin(a);
+        const reach=p.reach*(.72+rand()*.46);
+        const ay=p.fork*.72+(topY-p.fork*.72)*(.08+.86*t);
+        const [ax,,az]=onTrunk(ay);
+        const tipY=topY-.02-p.rise*(1-t)*.92+.05*(rand()-.5);
+        const bow=(rand()-.5)*.6;
+        const elbowY=ay+(tipY-ay)*(.36+rand()*.22);
+        const elbow:Point=[ax+reach*.50*dx-reach*.15*bow*dz,elbowY,az+reach*.50*dz+reach*.15*bow*dx];
+        const tip:Point=[ax+reach*dx,tipY,az+reach*dz];
+        stem([[ax,ay,az],elbow,tip],[.012,.007,.0022],3);
+        const tw=a+(rand()<.5?-1:1)*(.5+rand()*.45), sr=reach*(.34+rand()*.16);
+        const side:Point=[elbow[0]+sr*Math.cos(tw),elbow[1]+(tipY-elbowY)*(.30+rand()*.25)+.02,elbow[2]+sr*Math.sin(tw)];
+        stem([elbow,side],[.006,.0018],3);
+        const r=p.tuft*(.86+rand()*.28);
         // 枝序按黄金角绕干分布，从低到高。轻量档少一枝叶，空位留在有树顶遮盖的上层。
         spray(tip,r,.74+t*.44,i<tips);
         spray(side,r*.69,1.06+t*.32,tier==='high'||i<target-tips-2);
-        if(i%2===0)spray([tip[0]*.62,tip[1]+.07,tip[2]*.6],r*.81,1.16,tier==='high');
+        if(i%2===0)spray([ax+reach*.58*dx,tipY+.065,az+reach*.58*dz],r*.81,1.16,tier==='high');
     }
+    const crown:Point=[p.lean+(rand()-.5)*.02,topY+.012,(rand()-.5)*.02];
+    const lower:Point=[p.lean*.62+(rand()-.5)*.03,topY-.085,-.04+(rand()-.5)*.03];
     spray(crown,p.tuft*1.15,1.32);
-    spray([p.lean*.6,crown[1]-.096,-.05],p.tuft*1.18,.79,target>tips+1);
+    spray(lower,p.tuft*1.18,.79,target>tips+1);
     return {position,normal,color,uv,index,leaf};
 }
 

@@ -273,7 +273,9 @@ test('花海湖的站铃和下车落点在岸上，不把玩家送进深水',asy
     assert.equal(m.swimWeight,0);r.leave();for(let i=0;i<30;i++)r.step(1/30);
     assert.ok(r.canLeave);r.leave();for(let i=0;i<180;i++)r.step(1/30);
     const {x,y,z}=g.position;
-    assert.equal(pondDepthAt(x,z),0);approx(y,worldHeightCPU(x,z)+.1);assert.ok(!g.userData.riding);
+    // 任务3：落地时托盘顶面垫高一个托盘厚度（+4mm 离缝），离开升降梯的落点就在托盘顶面上。
+    const {TRAY_THICKNESS}=await import(tripFile.href);
+    assert.equal(pondDepthAt(x,z),0);approx(y,worldHeightCPU(x,z)+.1+TRAY_THICKNESS*line.SCALE+.004);assert.ok(!g.userData.riding);
     assert.ok(Math.hypot(x,z+196)<75);
 });
 
@@ -314,8 +316,10 @@ test('升降台底下九格砖不能埋进土里，托盘停在石板面上',asy
             const [hit]=ray.intersectObject(world.getObjectByName(name));
             assert.ok(hit && hit.distance<.36,`${name} ${i}/${j} 石板埋入地表 ${hit?.distance}`);
         }
-        const tray=new Vector3(-5.35,1.436,-4.89).applyMatrix4(r.coach);
-        approx(tray.y-r.liftDrop,worldHeightCPU(tray.x,tray.z)+.1);
+        const {TRAY_THICKNESS,LIFT_X}=await import(tripFile.href);
+        const tray=new Vector3(-LIFT_X,1.436,-4.89).applyMatrix4(r.coach);
+        // 任务3：托盘只踩在石台上，顶面比石砖高一个托盘厚度（+4mm）。
+        approx(tray.y-r.liftDrop,worldHeightCPU(tray.x,tray.z)+.1+TRAY_THICKNESS*line.SCALE+.004);
     }
 });
 
@@ -641,7 +645,10 @@ test('四站升降全程脚下有实体，接板平齐门槛，关门收回，�
             if(Math.abs(local.x)<1.41)return;
             ray.set(pos.clone().addScaledVector(up,.09),up.clone().negate());
             const hits=ray.intersectObjects([doors.root,platform]);
-            assert.ok(hits.length&&Math.abs(hits[0].distance-.09)<.04,`脚下悬空 ${d}, ${r.transfer}, ${local.x}, ${hits[0]?.distance}`);
+            // 任务3：托盘内沿贴住石台外沿，两者之间露出的 7cm 石台装饰边（rim）比台面低 6~11cm
+            // （随站台坡度变化）；走路横跨这条接缝的 1~2 帧内允许脚下是这条装饰边，其余必须与台面/托盘齐平（±4cm）。
+            const seam=Math.abs(Math.abs(local.x)-4.68)<.06;
+            assert.ok(hits.length&&Math.abs(hits[0].distance-.09)<(seam?.13:.04),`脚下悬空 ${d}, ${r.transfer}, ${local.x}, ${hits[0]?.distance}`);
             if(r.transfer==='lift'){
                 if(r.phase==='exit')descending++;else liftFrames++;
                 coachCamera(camera,r,'cabin',0,0,36);

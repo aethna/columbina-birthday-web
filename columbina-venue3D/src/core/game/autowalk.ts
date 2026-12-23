@@ -19,7 +19,7 @@
  *   每一条任务行 → 一个**已注册的互动点 id**，规则与 `GameInteract` 注册时一一对应：
  *       未接取或待交差   → `npc:${q.npc}`；已接 talk 委托 → `npc:${q.targetNpc}`
  *       采集/到访委托    → `point:${pointId}:${i}`（挑离玩家最近的**可用**实例）
- *       写邀请函总览行   → `desk`（写完 11 封则 `mailbox`）
+ *       写邀请函总览行   → `desk`（写完 10 封则 `mailbox`）
  *       宴会总览行       → `cake`
  *   互动点 id 的半径、可用性、文案都由注册表给，不在这里抄第二份。
  *   只有这样，到达判定才与「按 F 的提示」**天然是同一个圈**。
@@ -176,10 +176,10 @@ export function resolveNavTarget(questId: string): NavTarget | null {
     if (!q) {
         if (questId === 'q_letter') {
             itId = st.lettersReady ? 'mailbox' : 'desk';
-            label = st.lettersReady ? '林间信箱' : '窗前的书桌';
+            label = st.lettersReady ? '林间信箱' : '月牙石桌';
         } else if (questId === 'q_cake') {
             itId = 'cake';
-            label = '蛋糕台';
+            label = '生日蛋糕';
         } else if (questId === 'q_quests') {
             const next = QUESTS.find((x) => !st.delivered.includes(x.id));
             if (!next) return null;

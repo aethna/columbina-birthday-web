@@ -1,7 +1,17 @@
 import { LETTERS, QUESTS } from './copy';
 
 export const QUEST_SAVE_KEY = 'columbina-birthday-quest-v1';
-const SAVE_VERSION = 1;
+/**
+ * 存档版本：
+ *   1 = 那维莱特移除之前（11 封邀请函，LETTERS[3] 是 l_neuvillette；含 q5 / spring 进度）
+ *   2 = 当前（10 封邀请函、13 条委托）
+ * 版本 1 的旧档仍可读取：邀请函下标按「第 4 封是 l_neuvillette」回退一格迁移，
+ * 已不在 QUESTS / POINT_LIMITS 里的孤儿进度（q5、spring:* 等）一律丢弃。
+ */
+const SAVE_VERSION = 2;
+const LEGACY_SAVE_VERSION = 1;
+/** 旧版 Letters 里 l_neuvillette 的序号（1 起），写到的封数达到它就要 -1 迁移。 */
+const LEGACY_NEUVILLETTE_LETTER_NO = 4;
 type Phase = 'letter' | 'quest' | 'feast' | 'done';
 
 /** Fields that represent durable quest progress; UI, player, and photo data are intentionally absent. */
@@ -57,9 +67,11 @@ function nonNegativeInteger(value: unknown, fallback = 0): number {
         : fallback;
 }
 
-function normalize(data: Record<string, unknown>): QuestSave {
+function normalize(data: Record<string, unknown>, legacy = false): QuestSave {
     const lettersSent = data.lettersSent === true;
-    let lettersWritten = Math.min(nonNegativeInteger(data.lettersWritten), LETTERS.length);
+    let lettersWritten = nonNegativeInteger(data.lettersWritten);
+    if (legacy && lettersWritten >= LEGACY_NEUVILLETTE_LETTER_NO) lettersWritten -= 1;
+    lettersWritten = Math.min(lettersWritten, LETTERS.length);
     const lettersReady = data.lettersReady === true || lettersWritten >= LETTERS.length || lettersSent;
     if (lettersReady) lettersWritten = LETTERS.length;
 
@@ -109,13 +121,15 @@ function normalize(data: Record<string, unknown>): QuestSave {
     };
 }
 
-/** Decode only the known schema version and canonical task-progress fields. */
+/** Decode current or legacy schema version and canonical task-progress fields. */
 export function decodeQuestSave(raw: string | null): QuestSave | null {
     if (raw === null) return null;
     try {
         const parsed: unknown = JSON.parse(raw);
-        if (!isRecord(parsed) || parsed.version !== SAVE_VERSION) return null;
-        return normalize(parsed);
+        if (!isRecord(parsed)) return null;
+        if (parsed.version === SAVE_VERSION) return normalize(parsed);
+        if (parsed.version === LEGACY_SAVE_VERSION) return normalize(parsed, true);
+        return null;
     } catch {
         return null;
     }

@@ -52,7 +52,8 @@ import {
   forestWeightNode,
   regionGrassMaskNode,
 } from "../../../core/shaders/worldHeight";
-import { hash2to1, hash2to2 } from "./shaderHelpers";
+import { hash2to1, hash2to2, softenGrassWind } from "./shaderHelpers";
+import { GRASS_SHAPE_ON, GRASS_WIND_FACING_SCALE } from "./grassShape";
 import { KEEP_OUT_MAX, KEEP_H_MIN } from "../../../core/world/keepOut";
 
 /**
@@ -274,7 +275,11 @@ export function createGrassCompute(
       // angle + shortest rotation to wind, so moving and stationary use *identical* gusts.
       const forest = forestWeightNode(worldXZ).toVar();
       const wind = reference ? calculateWindStrength(worldXZ, uWindDir, uWindScale, uTime, uWindSpeed, uWindStrength) : forest;
-      const angle = reference ? applyWindFacingAndNormalize(baseAngle, wind, uWindDir, uWindFacing).mul(6.28318) : baseAngle;
+      // gshape：参考档的顺风朝向只留少量牵引（旧型把风强 0..4.5 直接当系数，
+      // 大段草地会被整片拧到同一朝向）；?gshape=0 时下面两个节点与改前完全一致。
+      const facingWind = GRASS_SHAPE_ON ? softenGrassWind(wind) : wind;
+      const facingAmount = GRASS_SHAPE_ON ? uWindFacing.mul(float(GRASS_WIND_FACING_SCALE)) : uWindFacing;
+      const angle = reference ? applyWindFacingAndNormalize(baseAngle, facingWind, uWindDir, facingAmount).mul(6.28318) : baseAngle;
       const delta = atan(uWindDir.y, uWindDir.x).sub(baseAngle);
       const rotX = reference ? sin(angle) : angle;
       const rotY = reference ? cos(angle) : atan(sin(delta), cos(delta));

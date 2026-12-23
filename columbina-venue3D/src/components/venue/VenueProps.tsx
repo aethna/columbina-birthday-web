@@ -1,7 +1,7 @@
 /**
  * VenueProps —— 把老线（路线A-three.js）会场的树木 / 石头 / 蘑菇 / 废墟建筑
  * 搬进新线。素材由 `_tools/venue-assets.py` 在构建期从
- * `公用区\素材\xsj_pack` 挑出来放进 `public/venue/`，运行时只读 manifest.json。
+ * `公用区\素材\道具\会场重建源\xsj_pack` 的精选源在构建期复制到 `public/venue/`，运行时只读 manifest.json。
  *
  * ★ 用户 m05233：「加建筑，树木的时候格外注意。贴图，材质等，我们版本的质感是不如
  *   那边的场景的。所以直接复制进去极其违和。你需要调整，或重做。」

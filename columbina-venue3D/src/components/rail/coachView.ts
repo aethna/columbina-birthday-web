@@ -42,7 +42,8 @@ export function moveDoors(open:number,left:Object3D,right:Object3D,bridge:Object
     const push=.28*MathUtils.smoothstep(open,0,.28), slide=.85*MathUtils.smoothstep(open,.28,1);
     left.position.set(side<0?-push:0,0,side<0?slide:0);right.position.set(side>0?push:0,0,side>0?slide:0);
     bridge.visible=open>.5;
-    const width=(2.65-1.35)*MathUtils.smoothstep(open,.5,1);
+    // 站台台面内沿在本地 x=2.621（世界 3.67）：接板最多伸到 3.66 m，留 1 cm 净空，避免与石台共面穿模。
+    const width=(3.66/SCALE-1.35)*MathUtils.smoothstep(open,.5,1);
     bridge.scale.x=width;bridge.position.set(side*(1.35+width/2),FLOOR,DOOR_Z);
 }
 

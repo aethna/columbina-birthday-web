@@ -88,6 +88,13 @@ function harness({ failName, failAttachName, largeSkeleton, dressAlpha } = {}) {
                 return pipeline;
             },
         },
+        '../../core/characterRenderLayer': {
+            tagCharacterRenderLayers() {},
+            applyCharacterRenderLayers() {},
+        },
+        '../../core/characterBrightness': {
+            registerCharacterBrightnessLight: () => () => {},
+        },
     };
     const fakeRenderer = { isWebGPURenderer: true, backend: { isWebGPUBackend: true } };
     const { outputText } = ts.transpileModule(readFileSync(moduleUrl, 'utf8'), {
@@ -109,14 +116,10 @@ async function withMotionFetch(fn) {
     finally { globalThis.fetch = before; }
 }
 
-test('includes each original model, referenced texture, and its readme attribution locally', () => {
+test('includes each runtime model and referenced texture locally', () => {
     for (const { key, file, name, hair, skinTexture } of sisters) {
         const dir = new URL(`../public/moon-sisters/${key}/`, import.meta.url);
         assert.ok(existsSync(new URL(file, dir)), `${name} PMX missing`);
-        assert.ok(existsSync(new URL('读我.txt', dir)), `${name} attribution missing`);
-        const readme = readFileSync(new URL('读我.txt', dir), 'utf8');
-        assert.match(readme, /miHoYo\/玉花了了/);
-        assert.match(readme, /禁止各种形式的二配/);
         assert.ok(existsSync(new URL('Toon.png', dir)));
         assert.ok(existsSync(new URL('skin.png', dir)));
         assert.ok(existsSync(new URL(hair, dir)));

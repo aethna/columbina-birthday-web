@@ -29,6 +29,7 @@ import { COASTS, coastAt } from '../core/world/coasts';
 import { southWeight } from '../core/world/south';
 import { paintLakeOverlay } from '../core/worldMapBake';
 import { POND_CX, POND_CZ, POND_R_OUT, WATER_ON } from '../core/world/waterState';
+import { skiff } from '../core/world/moonSites';
 import { tdiff, tdiffZ, wrapZ } from '../core/worldWrap';
 import { minimapState } from './minimapState';
 import { guideState } from './guideState';
@@ -40,6 +41,18 @@ const VIEW_R = 90;         // 圆边代表的世界半径（米）—— 站在�
 const PAD = 6;
 /** 任务指引专用色：跟 HUD 的冷白/浅蓝刻意拉开，扫一眼就知道「这是任务，不是背景信息」 */
 const GUIDE_GOLD = '#e8d8a8';
+
+/**
+ * 桌面大屏放大系数：与 moonHud.css 的 --hud-k 断点保持一致。
+ * 画布分辨率同步放大（而不是 CSS 拉伸），保证 2560×1440 下小地图文字不糊。
+ * Node 单测里 window.innerWidth 无定义 → 恒为 1，画布尺寸断言保持 168×218。
+ */
+function minimapScale(): number {
+    if (typeof window === 'undefined') return 1;
+    if (window.innerWidth >= 2300 && window.innerHeight >= 1200) return 1.25;
+    if (window.innerWidth >= 1900 && window.innerHeight >= 950) return 1.18;
+    return 1;
+}
 
 const REGION_LABEL: Record<string, string> = {
     venue: '会场',
@@ -57,6 +70,7 @@ function hexA(hex: string, a: number): string {
 
 export function MiniMap() {
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const K = minimapScale();
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -64,7 +78,7 @@ export function MiniMap() {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2) * K;
         // 总高 = 圆盘 SIZE + 原有两行读数 HUD_H + 指引行 GUIDE_H。
         // 加高只加在**最下面**：圆形地图仍在 (0,0)-(SIZE,SIZE) 内，
         // 所以上面的「会场/月球」区域标签、四向刻度、玩家点全部不受影响，
@@ -196,6 +210,32 @@ export function MiniMap() {
             ctx.fillStyle = vig;
             ctx.fillRect(0, 0, SIZE, SIZE);
 
+            // ── 月亮船地标（任务4）：停泊点在 skiff，视野内画金色月牙舟徽 ──
+            const boatX = mx(skiff.x), boatY = my(skiff.z);
+            if (Math.hypot(boatX - cx, boatY - cy) <= R - 11) {
+                ctx.save();
+                ctx.translate(boatX, boatY);
+                const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, 12);
+                halo.addColorStop(0, 'rgba(255,233,189,0.32)');
+                halo.addColorStop(1, 'rgba(255,233,189,0)');
+                ctx.fillStyle = halo;
+                ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(18,26,44,0.84)'; ctx.fill();
+                ctx.strokeStyle = '#ffe9bd'; ctx.lineWidth = 1.2; ctx.stroke();
+                // 月牙：外弧 + 反向内弧
+                ctx.beginPath();
+                ctx.arc(0, 0, 4.8, Math.PI * 0.32, Math.PI * 1.68, false);
+                ctx.arc(2.0, 0, 4.0, Math.PI * 1.55, Math.PI * 0.45, true);
+                ctx.closePath();
+                ctx.fillStyle = '#ffe9bd'; ctx.fill();
+                ctx.font = '700 9px system-ui, "Microsoft YaHei", sans-serif';
+                ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+                ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillText('月亮船', 0.7, -8.2);
+                ctx.fillStyle = '#ffe9bd'; ctx.fillText('月亮船', 0, -8.9);
+                ctx.restore();
+            }
+
             // ── 任务目标：在视野内 → 脉动金环（发光点标识）──────────────
             // 放在暗角**之后**画：暗角会把靠近圆边的目标压暗，而任务点恰恰
             // 经常在边上 —— 先画就白画了。所以指引永远是最亮的一层。
@@ -245,6 +285,17 @@ export function MiniMap() {
             ctx.stroke();
 
             ctx.restore();
+
+            // 读数铭牌：三行读数（区域/坐标、邻区距离、任务指引）垫一层午夜蓝半透底，
+            // 避免亮场景（月球、水面）上银青/金色文字发虚。只垫文字区，不动圆盘地图内容。
+            // 两次纯色叠出上浅下深，避免依赖 createLinearGradient（Node 单测的 ctx 桩只模拟了
+            // 旧代码用到的 createRadialGradient）。
+            ctx.fillStyle = 'rgba(9, 15, 32, 0.6)';
+            ctx.fillRect(0, SIZE + 1, SIZE, HUD_H + GUIDE_H - 2);
+            ctx.fillStyle = 'rgba(6, 10, 22, 0.34)';
+            ctx.fillRect(0, SIZE + 12, SIZE, HUD_H + GUIDE_H - 13);
+            ctx.fillStyle = 'rgba(236, 216, 168, 0.34)';
+            ctx.fillRect(0, SIZE + 1, SIZE, 1);
 
             // 外圈 + 四向刻度
             ctx.beginPath();
@@ -351,18 +402,60 @@ export function MiniMap() {
     }, []);
 
     return (
-        <div style={{
+        <div
+            className="ui-minimap"
+            onClick={() => window.dispatchEvent(new Event('open-world-map'))}
+            style={{
             position: 'absolute',
             left: 16,
             top: 16,
             pointerEvents: 'none',
             userSelect: 'none',
-            filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.45))',
         }}>
-            <canvas
-                ref={canvasRef}
-                style={{ width: SIZE, height: SIZE + HUD_H + GUIDE_H, display: 'block' }}
-            />
+            <div
+                className="ui-minimap-wrap"
+                style={{ width: SIZE * K, height: (SIZE + HUD_H + GUIDE_H) * K }}
+            >
+                <canvas
+                    ref={canvasRef}
+                    style={{ width: SIZE * K, height: (SIZE + HUD_H + GUIDE_H) * K }}
+                />
+                {/* 指南针外框：香槟金/银青细环 + 刻度 + 两粒小星，叠在圆盘边缘但不遮地图 */}
+                <svg className="minimap-ring" viewBox="0 0 168 168" fill="none" aria-hidden="true">
+                    <circle cx="84" cy="84" r="80" stroke="rgba(236,216,168,0.28)" strokeWidth="0.7" />
+                    <circle cx="84" cy="84" r="78" stroke="rgba(176,222,234,0.55)" strokeWidth="1.1" />
+                    <circle cx="84" cy="84" r="74.5" stroke="rgba(150,184,232,0.18)" strokeWidth="0.6" strokeDasharray="1.5 5" />
+                    {Array.from({ length: 16 }, (_, i) => {
+                        if (i % 4 === 0) return null; // 四个正方向留给「北/南/东/西」文字
+                        const a = (i * Math.PI) / 8;
+                        const r0 = i % 2 === 0 ? 72 : 75;
+                        return (
+                            <line
+                                key={i}
+                                x1={84 + Math.cos(a) * r0}
+                                y1={84 + Math.sin(a) * r0}
+                                x2={84 + Math.cos(a) * 78}
+                                y2={84 + Math.sin(a) * 78}
+                                stroke="rgba(236,216,168,0.55)"
+                                strokeWidth="0.7"
+                            />
+                        );
+                    })}
+                    {/* 东北玫瑰红星芒 + 西南金芒：手工饰纹，克制地点两处 */}
+                    <path
+                        transform="translate(140.6 27.4) scale(0.9)"
+                        d="M0 -4L1.1 -1.1L4 0L1.1 1.1L0 4L-1.1 1.1L-4 0L-1.1 -1.1Z"
+                        fill="#e08aa2"
+                        opacity="0.78"
+                    />
+                    <path
+                        transform="translate(27.4 140.6) scale(0.7)"
+                        d="M0 -4L1.1 -1.1L4 0L1.1 1.1L0 4L-1.1 1.1L-4 0L-1.1 -1.1Z"
+                        fill="#ecd8a8"
+                        opacity="0.62"
+                    />
+                </svg>
+            </div>
         </div>
     );
 }

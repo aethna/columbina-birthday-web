@@ -70,10 +70,10 @@ test('相对 1.71 再减红地三分之一，南坡不跟减，禁入区不变',
         f.collectTreeTile(i,j,f.DEFAULT_FOREST_SEED,p=>n[Number(southWeight(p.x,p.z)>=.5)]++);
     }
     const ratio=(n[1]/hectares[1])/(n[0]/hectares[0]);
-    assert.deepEqual(area,[153937,43864]);
-    assert.equal(n[1],112,'南坡也被减了树');
+    assert.deepEqual(area,[153937,43984]);
+    assert.equal(n[1],113,'南坡也被减了树');
     assert.equal(n[0],844,'默认地图红区应从 1266 棵减少 422 棵');
-    assert.ok(Math.abs(ratio-.4657)<.001,`红/绿 ${n}，面积 ${hectares}，绿地密度为红地的 ${ratio}`);
+    assert.ok(Math.abs(ratio-.4686)<.001,`红/绿 ${n}，面积 ${hectares}，绿地密度为红地的 ${ratio}`);
 });
 
 test('森林加载清单只包含参与散布的模型，远近层用到的资产都可用',()=>{
@@ -154,7 +154,7 @@ test('横向 768、纵向 544 米为精确周期：格心、近景全层与远�
 test('各批次的树根都避开 NPC 与采集物的接近区，不受种子影响',async()=>{
     const layout=await import('../src/core/game/layout.ts');
     const spots=[...Object.values(layout.NPC_STAND_XZ),...Object.keys(layout.POINT_SPOTS).flatMap(layout.pointXZ)];
-    assert.equal(spots.length,36);
+    assert.equal(spots.length,34);
     for(const seed of [f.DEFAULT_FOREST_SEED,137,31])for(const [x,z] of spots){
         const check=p=>assert.ok(Math.hypot(p.x-x,p.z-z)>=4,`树根 ${p.x},${p.z} 挡住 ${x},${z}`);
         for(let i=Math.floor((x-4)/32);i<=Math.floor((x+4)/32);i++){

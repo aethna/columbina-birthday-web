@@ -6,8 +6,6 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import ThreeSixtyIcon from '@mui/icons-material/ThreeSixty';
 
 export function SideBar() {
-    const isMobile = useGameStore((state) => state.isMobile);
-    
     const cameraMode = useGameStore((state) => state.cameraMode);
     const setCameraMode = useGameStore((state) => state.setCameraMode);
 
@@ -18,44 +16,17 @@ export function SideBar() {
         setCameraMode((cameraMode + 1) % 3);
     };
 
-    const btnStyle = {
-        backgroundColor: 'rgba(0, 0, 0, 0.2)',
-        backdropFilter: 'blur(4px)',
-        borderRadius: '8px',
-        padding: isMobile ? '8px' : '10px',
-        border: '1px solid rgba(255,255,255,0.1)',
-        transition: 'all 0.2s ease',
-        color: 'white',
-
-        '&:hover': {
-            backgroundColor: 'rgba(0, 0, 0, 0.6)',
-            borderColor: 'rgba(255,255,255,0.3)',
-        },
-    } as const;
-
-    const iconBaseStyle = {
-        fontSize: isMobile ? '20px' : '24px',
-    };
-
-    const qualityIconStyle = {
-        ...iconBaseStyle,
-        transition: 'color 0.3s ease, filter 0.3s ease',
-        color: quality === 'high' ? '#4fc3f7' : 'rgba(255, 255, 255, 0.5)', 
-        filter: quality === 'high' ? 'drop-shadow(0 0 5px rgba(0, 255, 255, 0.5))' : 'none',
-    };
-
-
     const cameraConfig = {
         [CameraMode.Follow]: {
-            icon: <PersonIcon sx={iconBaseStyle} />,
+            icon: <PersonIcon />,
             title: "Third Person"
         },
         [CameraMode.FPV]: {
-            icon: <VisibilityIcon sx={iconBaseStyle} />,
+            icon: <VisibilityIcon />,
             title: "First Person"
         },
         [CameraMode.Detached]: {
-            icon: <ThreeSixtyIcon sx={iconBaseStyle} />,
+            icon: <ThreeSixtyIcon />,
             title: "Tripod View"
         },
     };
@@ -65,25 +36,16 @@ export function SideBar() {
 
 
     return (
-        <div style={{
-            position: 'fixed',
-            top: '10px',
-            right: '10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-            pointerEvents: 'auto',
-            zIndex: 50,
-        }}>
+        <div className="ui-sidebar">
             
             <Tooltip title={ qualityTooltip } placement="left">
-                <IconButton sx={btnStyle} onClick={toggleQuality}>
-                    <AutoAwesomeIcon sx={qualityIconStyle} />
+                <IconButton className={`hud-round-btn quality-${quality}`} onClick={toggleQuality}>
+                    <AutoAwesomeIcon />
                 </IconButton>
             </Tooltip>
 
             <Tooltip title={currentCamera.title} placement="left">
-                <IconButton sx={btnStyle} onClick={cycleCameraMode}>
+                <IconButton className="hud-round-btn" onClick={cycleCameraMode}>
                     {currentCamera.icon}
                 </IconButton>
             </Tooltip>

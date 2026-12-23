@@ -139,6 +139,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
     <>
     <div 
       ref={containerRef}
+      className="ui-joystick"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -181,7 +182,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
         }} 
       />
     </div>
-    {SHOW_JUMP && <button type="button" data-jump aria-label="跳跃，按住滑翔"
+    {SHOW_JUMP && <button type="button" data-jump className="ui-jump" aria-label="跳跃；空中再点一次展开或收起风之翼"
       onPointerDown={e => {
         e.preventDefault();
         if (jumpId.current !== null) return;
@@ -197,7 +198,7 @@ export function TouchJoystick({ input, actions }: TouchJoystickProps<GameAction>
         border: '1px solid #dcedff99', background: '#17244599', lineHeight: 1.45,
         fontSize: 15, pointerEvents: 'auto', touchAction: 'none', userSelect: 'none',
       }}>
-      跳跃<br /><small style={{ fontSize: 11 }}>按住滑翔</small>
+      跳跃<br /><small style={{ fontSize: 9.5, whiteSpace: 'nowrap' }}>空中·风之翼</small>
     </button>}
     </>
   );

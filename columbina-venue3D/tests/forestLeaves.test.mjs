@@ -41,6 +41,26 @@ test('八种远树降档不动枝干，整簇保留两侧一顶，叶片以原�
     }
 });
 
+test('远树降档保留逐簇宽度差异与三面成组的中心，不因放大而挤成同一尺寸',()=>{
+    for(const form of v.treeForms){
+        const high=inspectCrown(v.treePrototype(form,'high'));
+        const fullWidths=new Set(high.cards.map(c=>c.width)).size;
+        for(const tier of ['balanced','low']){
+            const {cards}=inspectCrown(v.treePrototype(form,tier));
+            assert.equal(cards.length%3,0,`${form} ${tier} 叶卡不是三面一组`);
+            const tufts=cards.length/3;
+            const widths=new Set(cards.map(c=>c.width)).size;
+            assert.ok(widths>=Math.ceil(tufts*.75),`${form} ${tier} 叶簇尺寸重复：${widths}/${tufts}`);
+            assert.ok(widths<=fullWidths,`${form} ${tier} 叶簇尺寸种类超过高档：${widths}>${fullWidths}`);
+            for(let i=0;i<cards.length;i+=3){
+                const tuft=cards.slice(i,i+3);
+                assert.deepEqual(tuft.map(t=>t.top),[false,false,true]);
+                for(const c of tuft.slice(1))assert.ok(c.center.every((n,j)=>Math.abs(n-tuft[0].center[j])<1e-9),`${form} ${tier} 同簇三面中心裂开`);
+            }
+        }
+    }
+});
+
 // 直接读项目二进制 GLB 的叶片组，不依赖浏览器图片解码。保留拆 UV 缝的重合点。
 function nearLeaves(asset){
     const raw=readFileSync(new URL(`../public/forest/real/${asset}.glb`,import.meta.url));

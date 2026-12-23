@@ -12,6 +12,8 @@
  *   · `dialog !== null`   ⇒ 对话框在显示（点一下翻页）
  *   · `photo !== null`    ⇒ 合影/相片全屏（点一下收起）
  *   · `albumOpen`         ⇒ 相册全屏（点缩略图放大）
+ *   · `feastLoad.active`  ⇒ V21 宴会加载门（黑幕下真实加载；冻结移动/视角，并拦下会误触
+ *                           F 互动 / Z 拍照 / C 切视角 / WASD 等键的 keydown）
  * F 键互动那一类（书桌 / 信箱 / 采集点 / 蛋糕）**没有界面对应**，所以不由这里管 ——
  * 它在 `core/game/interact.ts` 的 `fireInteract()` 里自己占一小段时间，理由见那边注释。
  *
@@ -32,14 +34,14 @@
  * 与 `<CursorKey/>` 同一个理由：`?cam=` 调试参数会让 `CameraViewControl` 整个不挂载，
  * 而 UI 界面照样会出现，冻结不能跟着消失。本组件只挂订阅、返回 null。
  */
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { useGameStore, selectFreezeLook, selectMoveFrozen } from '../store/gameStore';
 import { useGameStore2 } from '../game/questStore';
 import { input } from './controls';
 
 /** 把一个「界面是否开着」的布尔量接到 `pointerHolds` 上。 */
 function useHoldPointer(who: string, active: boolean) {
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!active) return;
         // ⚠️ 用 getState() 而不是 hook 取函数：函数引用在 zustand 里恒定，
         //    但这样写能避免把它塞进依赖数组（effect 只该被 active 驱动）。
@@ -55,16 +57,40 @@ export function PointerHold() {
     const dialogOpen = useGameStore2((s) => s.dialog !== null);
     const photoOpen = useGameStore2((s) => s.photo !== null);
     const albumOpen = useGameStore2((s) => s.albumOpen);
+    const feastLoadActive = useGameStore2((s) => !!(s.feastLoad && s.feastLoad.active));
 
     useHoldPointer('letter', letterOpen);
     useHoldPointer('dialog', dialogOpen);
     useHoldPointer('photo', photoOpen);
     useHoldPointer('album', albumOpen);
+    /* 进宴会的那次 store set 与 phase 同批提交：layout effect 在绘制前占住指针并冻住
+       移动/视角，所以黑幕下的加载期不会出现「人还在走」或盲按 F 误触。 */
+    useHoldPointer('feast', feastLoadActive);
+
+    /* 键盘误触闸：keydown 在捕获阶段截断（F 翻页/互动、Z 拍照、C 切视角、移动键）。
+       keyup 不拦——否则加载前正按着的键会留在 KeyboardMapper 的按下态里，解锁后乱走。
+       只拦加载门期间；黑幕卸载后一切照旧。 */
+    useLayoutEffect(() => {
+        if (!feastLoadActive) return;
+        const blocked = new Set([
+            'KeyF', 'KeyZ', 'KeyC', 'KeyW', 'KeyA', 'KeyS', 'KeyD',
+            'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+            'Space', 'ShiftLeft', 'ShiftRight', 'Enter',
+        ]);
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (!blocked.has(e.code)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [feastLoadActive]);
 
     /** 人物移动的总闸（只有互动会拉下）。 */
     const moveFrozen = useGameStore(selectMoveFrozen);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         input.setLocked(moveFrozen);
         // 卸载时务必解锁：热更新（HMR）会把组件拆了重建，
         // 不解锁的话一次热更就会让 WASD 永久失灵，看起来像「代码把走路改坏了」。

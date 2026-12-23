@@ -6,6 +6,7 @@ import { rockTile } from '../../core/shaders/worldHeight';
 import { ROCK_TILE_METRES } from '../../core/textures/rockDetailPixels';
 import { Facets } from './sceneryMesh';
 import { structure, type RailStructureCollider } from './buildingCollision';
+import { addFirFallback, firCollision, firShape, loadFirNeedles, type FirTree } from './firNeedles';
 
 const tau=2*Math.PI;
 const basalt=new Color(0x39465f), granite=new Color(0x738299), frost=new Color(0xc1d2df);
@@ -185,41 +186,131 @@ function crystalValley(floatingRocks:Facets, core:Facets, glass:Facets, light:Fa
     }
 }
 
-// 首站两侧做独立的霜松剪影层，不放大原森林的密树/草/道具流送范围。
-function firs(root:Group, solids:RailStructureCollider[]){
-    const hill=new Group();hill.name='霜松林';root.add(hill);
-    const material=new MeshStandardNodeMaterial({vertexColors:true,roughness:.78,metalness:.09});
-    // Fan the frost down each tier from tip to outer branch. Keep the cool gradient.
-    material.colorNode=vec3(texture(rockTile,uv()).r.sub(.575).mul(1.24).add(1));
-    const shadow=new Color(0x172e58),tip=new Color(0x91c3e2);
-    for(const side of [-1,1]){
-        const grove=new Facets();
-        for(let i=0;i<88;i++){
-            const a=i*2.39996,r=2.9*Math.sqrt(i);
-            const x=side*(45+Math.cos(a)*r), z=-106+Math.sin(a)*r*.72;
-            if(Math.hypot(x,z+196)<72||nearestRail(x,z).gap<15)continue;
-            const seed=Math.sin(13.11*i+side)*.5+.5;
-            const p=ground(x,z),h=4+seed*9.5;
-            const tint=granite.clone().lerp(tip,.25+seed*.65);
-            const tiers:Vector3[][][]=[];
-            for(let j=0;j<3;j++){
-                const y=h*j*.23-.48, radius=(.92+h*.14)*(1-.21*j);
-                const top=p.clone().add(new Vector3(.13*side,y+h*.58,0));
-                const rim=Array.from({length:7},(_,k)=>{
-                    const angle=k*tau/7+a+j;
-                    return p.clone().add(new Vector3(Math.cos(angle)*radius,y+.27*Math.cos(3*angle),Math.sin(angle)*radius));
-                });
-                tiers.push([rim,[top]]);
-                for(let k=0;k<7;k++) {
-                    grove.tri(rim[k],top,rim[(k+1)%7],j?granite:shadow,tint,j?granite:shadow);
-                    const u=k+seed,v=j*.37+seed;
-                    grove.coords.push(u,v, u+.5,v+h*.085, u+1,v);
+export interface FirGroveTrail { side: -1 | 1; points: [number, number][]; }
+export interface FirGrovePlan {
+    /** 保留的原树位（种子、树高、顺序与 V18 相同）。 */
+    trees: FirTree[];
+    /** 局部疏开的树位（同一原树位公式生成，仅从本版渲染与碰撞中移除）。 */
+    removed: FirTree[];
+    /** 穿过林心、连续可走的小径中心线（世界 XZ）。 */
+    trails: FirGroveTrail[];
+}
+
+/**
+ * 角色在树旁行走时树身可能挡住的最大水平半径：取树身碰撞环在脚位带
+ * [地面−0.4 m, 地面+2.0 m] 内的最大水平外延（覆盖坡地脚位和 1.62 m 身高）。
+ */
+export function firBlockingRadius(t: FirTree, s = firShape(t)): number {
+    const rows = firCollision(t, s);
+    const lo = t.y - .4, hi = t.y + 2.0;
+    let r = 0;
+    const add = (x: number, z: number) => { r = Math.max(r, Math.hypot(x - t.x, z - t.z)); };
+    for (let i = 0; i < rows.length; i++) {
+        const ring = rows[i], next = rows[i + 1];
+        for (let k = 0; k < ring.length; k++) {
+            const p = ring[k];
+            if (p.y >= lo && p.y <= hi) add(p.x, p.z);
+            if (!next) continue;
+            for (const q of [next[k % next.length], next[(k + 1) % next.length]]) {
+                if (p.y === q.y) continue;
+                for (const y of [lo, hi]) if ((p.y - y) * (q.y - y) <= 0) {
+                    const f = (y - p.y) / (q.y - p.y);
+                    add(p.x + (q.x - p.x) * f, p.z + (q.z - p.z) * f);
                 }
             }
-            solids.push(structure('fir',p,...tiers));
+        }
+    }
+    return r;
+}
+
+// 疏林小径：本地坐标 u>0 朝会场中央开阔区、v 为 Z 偏移，统一按 side 映回世界。
+// 主径（deg=0）从内缘穿过林心延伸到外缘；支径自林心放射，长度止于外围树环内。
+// 东坡与普通林带重叠更多，多两条斜向支径；西坡保留较完整的外围树环。
+const FIR_TRAIL_LENGTH = 20;
+const FIR_TRAIL: Record<-1 | 1, { rays: readonly number[]; clear: number }> = {
+    [-1]: { rays: [90, -90, 130], clear: .55 },
+    [1]: { rays: [90, -90, 130, -130, 35, -35], clear: .6 },
+};
+function firTrail(side: -1 | 1, deg: number): [number, number][] {
+    const toWorld = (u: number, v: number): [number, number] => [side * (45 - u), -106 + v];
+    const points: [number, number][] = [];
+    const steps = 96;
+    if (deg === 0) {
+        for (let i = 0; i <= steps; i++) {
+            const u = -24 + 48 * i / steps;
+            points.push(toWorld(u, -.04 * u + 2.6 * Math.sin(u * .21)));
+        }
+        return points;
+    }
+    const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        // 两端严格回到直线（sin(πt)=0），中段轻微蛇形，采样点间距保持连续。
+        const w = Math.sin(Math.PI * t) * Math.sin(t * 4) * 1.8;
+        points.push(toWorld(c * FIR_TRAIL_LENGTH * t - s * w, s * FIR_TRAIL_LENGTH * t + c * w));
+    }
+    return points;
+}
+function segmentDistance(px: number, pz: number, a: [number, number], b: [number, number]) {
+    const ex = b[0] - a[0], ez = b[1] - a[1], len2 = ex * ex + ez * ez;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - a[0]) * ex + (pz - a[1]) * ez) / len2)) : 0;
+    return Math.hypot(px - a[0] - t * ex, pz - a[1] - t * ez);
+}
+function polylineDistance(px: number, pz: number, points: [number, number][]) {
+    let best = Infinity;
+    for (let i = 0; i < points.length - 1; i++) best = Math.min(best, segmentDistance(px, pz, points[i], points[i + 1]));
+    return best;
+}
+
+/**
+ * 首站两坡局部疏林：保持螺旋树位公式、种子、树高与外围树环，只在林心小径
+ * 走廊内移除挡道树——走廊半宽 = 该树自身树身阻挡半径 + 0.6 m 通行余量。
+ * 小径相互连通成网，移除随小径成带分布，而非等距砍伐。
+ */
+export function firGrovePlan(): FirGrovePlan {
+    const trees: FirTree[] = [], removed: FirTree[] = [], trails: FirGroveTrail[] = [];
+    for (const side of [-1, 1] as const) {
+        const { rays, clear } = FIR_TRAIL[side];
+        const paths = [0, ...rays].map(deg => firTrail(side, deg));
+        for (const points of paths) trails.push({ side, points });
+        for (let i = 0; i < 88; i++) {
+            const a = i * 2.39996, r = 2.9 * Math.sqrt(i);
+            const x = side * (45 + Math.cos(a) * r), z = -106 + Math.sin(a) * r * .72;
+            if (Math.hypot(x, z + 196) < 72 || nearestRail(x, z).gap < 15) continue;
+            const seed = Math.sin(13.11 * i + side) * .5 + .5;
+            const p = ground(x, z), h = 4 + seed * 9.5;
+            const t: FirTree = { x: p.x, y: p.y, z: p.z, h, seed, side };
+            const limit = firBlockingRadius(t) + clear;
+            const onTrail = paths.some(points => polylineDistance(t.x, t.z, points) < limit);
+            (onTrail ? removed : trees).push(t);
+        }
+    }
+    return { trees, removed, trails };
+}
+
+// 首站两侧的阔叶林：碰撞按可见 firTrunk 树身收成窄轮廓（含板根与弓曲，顶端收进冠内，
+// 不含树冠外扩），可见几何改为不对称板根、弓曲渐收粗树干（高低错开的侧枝）与顶点色圆冠。
+// 冠层只用蓝青顶点色压出明暗，另加共享 rockTile 纵纹；图集加载成功后替换为更细的 garden-v3 冠卡。
+function firs(root:Group, solids:RailStructureCollider[]){
+    const hill=new Group();hill.name='霜松林';root.add(hill);
+    // 同一份保留树表驱动回退渲染、图集 LOD 替换与碰撞，跨地图邻段共享同一几何。
+    const { trees } = firGrovePlan();
+    const material=new MeshStandardNodeMaterial({vertexColors:true,roughness:.78,metalness:.09,side:DoubleSide});
+    // Shared rock detail: one sample, still the only fragment texture lookup.
+    material.colorNode=vec3(texture(rockTile,uv()).r.sub(.575).mul(1.24).add(1));
+    for(const side of [-1,1] as const){
+        const grove=new Facets();
+        for(const t of trees){
+            if(t.side!==side)continue;
+            // 树身窄碰撞：与可见树干共用同一副环顶点，不含三层锥与树冠外扩。
+            const s=firShape(t);
+            solids.push(structure('fir',t,firCollision(t,s)));
+            // 回退树与图集树共用同一副弓曲树干/侧枝，保证轮廓与树皮哨兵区一致。
+            addFirFallback(grove,t,s);
         }
         hill.add(grove.mesh(side<0?'霜林西坡':'霜林东坡',material));
     }
+    loadFirNeedles(hill,trees);
 }
 
 export function addScenery(root:Group, stoneMat:Material, solids:RailStructureCollider[]) {
